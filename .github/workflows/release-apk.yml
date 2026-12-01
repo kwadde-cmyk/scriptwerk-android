@@ -27,7 +27,7 @@ permissions:
   contents: write
 
 env:
-  ZSP_VERSION: "0.4.17"
+  ZSP_VERSION: "2.0.1"
   BUILD_TOOLS: "36.0.0"
 
 jobs:
@@ -243,21 +243,28 @@ jobs:
             echo "Using persisted NIP-46 client key for bunker ${bunker_pk:0:8}..."
           fi
           ls -la artifacts/release
-          # --quiet: no prompts (implies -y; -y alone stays interactive); --verbose: debug output.
-          # Stream zsp output to the log and keep a copy to classify a timeout.
-          # zsp --verbose prints no secrets (signer pubkey prefix only).
+          # zsp 2 prints one JSON document on stdout. -s pins this APK: a GitHub
+          # tag like v0.1.74-code33 is a semver prerelease of v0.1.74, and the
+          # indexer keeps serving the older tag.
           zsp_log="$RUNNER_TEMP/zsp-publish.log"
           set +e
-          timeout 600 "$RUNNER_TEMP/zsp" publish --quiet --verbose zapstore.yaml 2>&1 | tee "$zsp_log"
-          rc=${PIPESTATUS[0]}
+          json=$(timeout 600 "$RUNNER_TEMP/zsp" publish -q --json -s "artifacts/release/${{ steps.ver.outputs.asset }}" 2>"$zsp_log")
+          rc=$?
           set -e
+          cat "$zsp_log" || true
+          printf '%s\n' "$json"
           if [ "$rc" -eq 124 ]; then
-            if grep -q 'relay\.zapstore\.dev' "$zsp_log" && grep -qiE 'FAILED|failed to connect' "$zsp_log"; then
-              echo "::error::Zapstore relay unreachable – retry later with zapstore_only=true"
-            elif ! grep -q 'Signer type' "$zsp_log" || grep -qiE 'bunker.*(error|fail)|(error|fail).*bunker' "$zsp_log"; then
-              echo "::error::Bunker did not answer within 10 min – is Amber running?"
-            else
-              echo "::error::zsp timed out after 10 min (see log)"
-            fi
+            echo "::error::zsp timed out after 10 min"
+            exit 124
           fi
-          exit "$rc"
+          status=$(printf '%s' "$json" | jq -r '.status // empty')
+          err=$(printf '%s' "$json" | jq -r '.error.code // empty')
+          detail=$(printf '%s' "$json" | jq -r '.error.detail // empty')
+          ver=$(printf '%s' "$json" | jq -r '.version_name // .result.version_name // empty')
+          code=$(printf '%s' "$json" | jq -r '.version_code // .result.version_code // empty')
+          if [ "$status" = "pending" ] || [ "$status" = "published" ] || [ "$err" = "release_already_published" ]; then
+            echo "zapstore $status ${ver:-} (code ${code:-}) ${err:-ok}"
+            exit 0
+          fi
+          echo "::error::Zapstore refused ${ver:-the apk} (code ${code:-?}) ${err:-} ${detail:-}"
+          exit 1
