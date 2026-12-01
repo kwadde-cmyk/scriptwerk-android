@@ -119,7 +119,7 @@ export function QrPreview({ value, label, compact }: { value: string; label: str
       )}
       {error && mode === "still" ? <p className="text-xs text-danger">{error}</p> : null}
       <Dialog open={big} onOpenChange={setBig}>
-        <DialogContent className="flex w-[min(32rem,calc(100vw-1.5rem))] flex-col items-center gap-3 p-4">
+        <DialogContent hideClose className="flex w-[min(32rem,calc(100vw-1.5rem))] flex-col items-center gap-3 p-4">
           <DialogTitle className="sr-only">{label}</DialogTitle>
           {src ? (
             <img src={src} alt={t("qr.alt", { label })} className="w-full rounded-lg bg-paper p-3" />

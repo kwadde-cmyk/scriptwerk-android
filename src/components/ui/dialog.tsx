@@ -27,8 +27,8 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { hideClose?: boolean }
+>(({ className, children, hideClose, ...props }, ref) => {
   const { t } = useT();
   React.useEffect(() => {
     return () => {
@@ -48,12 +48,14 @@ const DialogContent = React.forwardRef<
       {...props}
     >
       {children}
-      <Tip label={t("ui.close")}>
-      <DialogPrimitive.Close className="absolute top-3 right-3 rounded-md p-2 text-fg-muted hover:bg-muted hover:text-fg" aria-label={t("ui.close")}>
-        <X className="size-4" />
-        <span className="sr-only">{t("ui.close")}</span>
-      </DialogPrimitive.Close>
-      </Tip>
+      {hideClose ? null : (
+        <Tip label={t("ui.close")}>
+          <DialogPrimitive.Close className="absolute top-3 right-3 rounded-md p-2 text-fg-muted hover:bg-muted hover:text-fg" aria-label={t("ui.close")}>
+            <X className="size-4" />
+            <span className="sr-only">{t("ui.close")}</span>
+          </DialogPrimitive.Close>
+        </Tip>
+      )}
     </DialogPrimitive.Content>
   </DialogPortal>
   );
