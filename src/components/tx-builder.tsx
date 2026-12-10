@@ -62,6 +62,7 @@ export function TxTab() {
   const pathIndex = slots.length <= 1 ? 0 : path;
   const [brief, setBrief] = useState<TxBrief>(null);
   const [sentTx, setSentTx] = useState("");
+  const [lockBlocks, setLockBlocks] = useState(0);
   const scanningWatch = useBitcoind((s) => s.scanningWatch);
   const unspents = useBitcoind((s) => s.lastWatch?.unspents);
 
@@ -118,6 +119,7 @@ export function TxTab() {
           syncRef={syncRef}
           clearRef={clearRef}
           takeSignature={takeSignature}
+          onLock={setLockBlocks}
           onPlan={(plan) => {
             setSentTx("");
             setBrief(plan ? { outs: plan.outputs, feeSats: plan.feeSats, inputs: plan.inputs.map((c) => `${c.txid}:${c.vout}`) } : null);
@@ -132,6 +134,7 @@ export function TxTab() {
           signed={signed}
           brief={brief}
           sentTx={sentTx}
+          lockBlocks={lockBlocks}
           onSent={(id) => {
             setSentTx(id);
             const built = compiledForStudio(useStudio.getState());
@@ -149,12 +152,14 @@ function SendPane({
   clearRef,
   takeSignature,
   onPlan,
+  onLock,
 }: {
   pathIndex: number | null;
   syncRef: { current: (merged: string) => void };
   clearRef: { current: () => void };
   takeSignature: (next: string) => { merged: string; gained: boolean };
   onPlan: (plan: { outputs: { address: string; sats: number }[]; feeSats: number; inputs: { txid: string; vout: number }[] } | null) => void;
+  onLock: (blocks: number) => void;
 }) {
   const { t, locale } = useT();
   const nloc = numberLocale(locale);
@@ -208,6 +213,10 @@ function SendPane({
     scriptBytes,
   });
   const feeSats = resolveFee(feeSource, rate, feeAbs, vbytes);
+  const lockBlocks = maxBlocksLeft(selected, tip, stages, reuse, root, pathIndex);
+  useEffect(() => {
+    onLock(lockBlocks);
+  }, [lockBlocks, onLock]);
   const canFromChange = inputSats - gross - feeSats >= 546;
   const useChange = feeOnChange && canFromChange;
   const changeLeft = useChange ? inputSats - gross - feeSats : inputSats - gross;
@@ -346,6 +355,7 @@ function SendPane({
         </Button>
       </div>
       <p className="text-2xs text-fg-muted">{t(useChange ? "tx.feeOnChange" : "tx.feeOnAmount", { vb: String(vbytes), sats: String(feeSats) })}</p>
+      {lockBlocks > 0 ? <p className="text-2xs text-pretty text-fg-muted">{t("tx.lockFuture", { n: lockBlocks.toLocaleString(nloc) })}</p> : null}
       {dustChange ? <p className="text-xs text-pretty text-warn">{t("tx.dustChange", { sats: String(changeLeft) })}</p> : null}
       <Button type="button" onClick={build} disabled={!selected.length || pathIndex == null}>{t("tx.build")}</Button>
       {error ? <p className="text-xs text-pretty text-danger">{error}</p> : null}
@@ -460,13 +470,13 @@ export function RecoveryTab() {
       if (!coin.address || coin.height <= 0) return [];
       const status = evaluateCoinStatus({ height: coin.height, tip, stages, reuse, root });
       const open = openPathIndexes(status.paths);
-      if (!open.length) return [];
+      if (!status.paths.length) return [];
       return [{ id: `${coin.txid}:${coin.vout}`, coin, open, paths: status.paths, tag: coinLabel(labels, coin.txid, coin.vout, coin.address) }];
     });
   }, [snap, tip, stages, reuse, root, labels]);
 
   const visible = useMemo(
-    () => movable.filter((c) => (scope === "open" ? noTimelock(c.open, slots) : inScope(c.open, "stage", stageIndex) || noTimelock(c.open, slots))),
+    () => movable.filter((c) => (scope === "open" ? noTimelock(c.open, slots) : Boolean(c.paths[stageIndex]) || noTimelock(c.open, slots))),
     [movable, scope, stageIndex, slots],
   );
 
@@ -499,13 +509,14 @@ export function RecoveryTab() {
   const selected = visible.filter((c) => picked.includes(c.id));
   const rows = selected.map((row) => ({
     ...row,
-    pathIndex: pickPath(scope === "stage" ? row.open.filter((n) => n === stageIndex) : row.open, needs, presentSet) ?? row.open[0] ?? 0,
+    pathIndex: scope === "stage" ? stageIndex : (pickPath(row.open, needs, presentSet) ?? row.open[0] ?? 0),
   }));
   const bundles = bundleByTag(rows, new Set(mergeOn)).map((bundle, i, all) => {
     const taken = new Set(all.flatMap((b) => b.members.map((m) => m.coin.address || "")));
     return { ...bundle, dest: freshReceive(snap?.addresses ?? [], taken)[i] ?? "" };
   });
   const needPaths = [...new Set(rows.map((r) => r.pathIndex))];
+  const recLock = rows.reduce((max, row) => Math.max(max, row.paths[row.pathIndex]?.blocksLeft ?? 0), 0);
   const scriptBytes = compiled?.ok && !isWpkhDescriptor(compiled.descriptor) ? witnessScriptBytes(compiled.miniscript) : 0;
   const tagged = visible.filter((c) => c.tag.trim());
   const allMerge = tagged.length > 0 && tagged.every((c) => mergeOn.includes(c.id));
@@ -714,8 +725,14 @@ export function RecoveryTab() {
                   <span className="min-w-0">
                     <span className="block truncate font-mono">{row.coin.txid.slice(0, 10)}…:{row.coin.vout}</span>
                     <span className="block text-2xs text-fg-subtle">
-                      {row.open.map((i) => slots[i] ? `${slots[i].quorum} · ${lockWhen(slots[i].lock, slots[i].delay, locale)}` : "").filter(Boolean).join(" · ")}
+                      {row.open.map((i) => slots[i] ? `${slots[i].quorum} · ${lockWhen(slots[i].lock, slots[i].delay, locale)}` : "").filter(Boolean).join(" · ")
+                        || (slots[stageIndex] ? `${slots[stageIndex].quorum} · ${lockWhen(slots[stageIndex].lock, slots[stageIndex].delay, locale)}` : "")}
                     </span>
+                    {scope === "stage" && (row.paths[stageIndex]?.blocksLeft ?? 0) > 0 ? (
+                      <span className="mt-0.5 block text-2xs text-fg-muted">
+                        {t("tx.lockedAt", { h: (row.paths[stageIndex]?.opensAt ?? 0).toLocaleString(numberLocale(locale)), n: (row.paths[stageIndex]?.blocksLeft ?? 0).toLocaleString(numberLocale(locale)) })}
+                      </span>
+                    ) : null}
                     {scope === "stage" && noTimelock(row.open, slots) ? (() => {
                       const next = row.paths.filter((p) => !p.open && p.blocksLeft > 0).sort((a, b) => a.blocksLeft - b.blocksLeft)[0];
                       return next ? <span className="mt-0.5 block text-2xs text-fg-muted">{t("rec.nextLock", { n: next.index, m: next.blocksLeft })}</span> : null;
@@ -752,6 +769,7 @@ export function RecoveryTab() {
         onAbs={setFeeAbs}
         onSource={setFeeSource}
       />
+      {recLock > 0 ? <p className="text-2xs text-pretty text-fg-muted">{t("tx.lockFuture", { n: recLock.toLocaleString(numberLocale(locale)) })}</p> : null}
       <ul className="space-y-3">
         {bundles.map((bundle) => {
           const psbt = built.find((b) => b.id === bundle.id)?.psbt ?? "";
@@ -799,7 +817,7 @@ export function RecoveryTab() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={!readyIds.has(bundle.id) || !nodeOk || sending != null}
+                      disabled={!readyIds.has(bundle.id) || !nodeOk || sending != null || (bundle.members.some((m) => (m.paths[bundle.pathIndex]?.blocksLeft ?? 0) > 0))}
                       onClick={() => void sendOne(bundle.id, psbt)}
                     >
                       {sending === bundle.id ? t("tx.sending") : t("rec.send")}
@@ -814,7 +832,7 @@ export function RecoveryTab() {
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" onClick={() => void buildAll()} disabled={!bundles.length}>{t("rec.buildN", { n: bundles.length })}</Button>
         <Button type="button" variant="outline" disabled={!built.length} onClick={() => setSignOpen(true)}>{t("rec.signAll")}</Button>
-        <Button type="button" variant="outline" disabled={!readyIds.size || !nodeOk || sending != null} onClick={() => void sendAll()}>
+        <Button type="button" variant="outline" disabled={!readyIds.size || !nodeOk || sending != null || recLock > 0} onClick={() => void sendAll()}>
           {sending === "all" ? t("tx.sending") : t("rec.sendAll")}
         </Button>
         {readyIds.size ? (
@@ -825,6 +843,7 @@ export function RecoveryTab() {
           </span>
         ) : null}
       </div>
+      {recLock > 0 ? <p className="text-xs text-pretty text-fg-muted">{t("tx.lockSend", { n: recLock.toLocaleString(numberLocale(locale)) })}</p> : null}
       {built.length && !nodeOk ? <p className="text-xs text-fg-muted">{t("tx.needNode")}</p> : null}
       <RecoverySignDialog
         open={signOpen}
@@ -1250,11 +1269,13 @@ function BroadcastPane({
   signed,
   brief,
   sentTx,
+  lockBlocks,
   onSent,
 }: {
   signed: string;
   brief: TxBrief;
   sentTx: string;
+  lockBlocks: number;
   onSent: (txid: string) => void;
 }) {
   const { t, locale } = useT();
@@ -1302,7 +1323,7 @@ function BroadcastPane({
             <CopyButton value={sentTx} label={t("tx.copyTxid")} />
           </span>
         ) : (
-          <Button type="button" onClick={() => void send()} disabled={sending || !signed.trim() || status !== "ready" || demo}>
+          <Button type="button" onClick={() => void send()} disabled={sending || !signed.trim() || status !== "ready" || demo || lockBlocks > 0}>
             {sending ? t("tx.sending") : t("tx.broadcast")}
           </Button>
         )}
@@ -1310,6 +1331,7 @@ function BroadcastPane({
           {t("tx.saveFile")}
         </Button>
       </div>
+      {lockBlocks > 0 ? <p className="text-xs text-pretty text-fg-muted">{t("tx.lockSend", { n: lockBlocks.toLocaleString(numberLocale(locale)) })}</p> : null}
       {status !== "ready" || demo ? <p className="text-xs text-fg-muted">{t("tx.needNode")}</p> : null}
       {error ? <p className="text-xs text-pretty text-danger">{error}</p> : null}
     </div>
@@ -1622,6 +1644,24 @@ function coinPath(
   if (pathIndex == null) return null;
   const status = evaluateCoinStatus({ height: coin.height, tip, stages, reuse, root });
   return status.paths[pathIndex] ?? null;
+}
+
+function maxBlocksLeft(
+  coins: { height: number }[],
+  tip: number,
+  stages: Stage[],
+  reuse: boolean,
+  root: Parameters<typeof evaluateCoinStatus>[0]["root"],
+  pathIndex: number | null,
+): number {
+  if (pathIndex == null) return 0;
+  let max = 0;
+  for (const coin of coins) {
+    const status = evaluateCoinStatus({ height: coin.height, tip, stages, reuse, root });
+    const path = status.paths[pathIndex];
+    if (path && path.blocksLeft > max) max = path.blocksLeft;
+  }
+  return max;
 }
 
 function pathLock(stages: Stage[], index: number): { older: number; after: number } {
