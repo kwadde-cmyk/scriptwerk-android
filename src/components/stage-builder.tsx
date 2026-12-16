@@ -43,8 +43,9 @@ export function StageBuilder() {
   }
 
   function addStage() {
+    const taproot = useStudio.getState().outputKind === "taproot";
     if (!stages.length) {
-      setStages(defaultStages());
+      setStages(defaultStages().map((s) => (taproot ? { ...s, hash: true } : s)));
       return;
     }
     const spec = nextStageSpec(stages, maxOlder, tip);
@@ -56,6 +57,7 @@ export function StageBuilder() {
         lock: spec.lock === "after" ? "after" : undefined,
         k: 1,
         keys: [],
+        hash: taproot ? true : undefined,
       },
     ]);
   }
@@ -65,6 +67,7 @@ export function StageBuilder() {
       <div className="px-4 pt-4 pb-2">
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("stages.title")}</p>
         <p className="mt-1 text-xs text-pretty text-fg-muted">{t(expert ? "stages.blurb" : "stages.blurbEasy")}</p>
+        <TaprootHint />
         {frozen ? <PolicyStatusBanner className="mt-3" /> : null}
       </div>
       <ScrollArea className="min-h-0 flex-1 px-3 pb-4">
@@ -108,6 +111,14 @@ export function StageBuilder() {
       </ScrollArea>
     </div>
   );
+}
+
+function TaprootHint() {
+  const { t } = useT();
+  const kind = useStudio((s) => s.outputKind);
+  const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  if (kind !== "taproot" || frozen) return null;
+  return <p className="mt-2 text-2xs text-pretty text-fg-muted">{t("output.taprootHint")}</p>;
 }
 
 export function ExpertPolicySettings() {
@@ -220,6 +231,7 @@ function StageCard({
   onRemove: () => void;
 }) {
   const { t, locale } = useT();
+  const taproot = useStudio((s) => s.outputKind === "taproot");
   const n = stage.keys.length;
   const k = Math.min(Math.max(stage.k, 1), Math.max(n, 1));
   const byName = new Map(entries.map((e) => [e.name, e]));
@@ -439,6 +451,7 @@ function StageCard({
           <button
             type="button"
             aria-pressed={!stage.hash}
+            disabled={taproot}
             onClick={() => onChange({ ...stage, hash: false })}
             className={
               !stage.hash

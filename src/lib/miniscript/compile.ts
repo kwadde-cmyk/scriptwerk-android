@@ -4,7 +4,40 @@ import type { MsNode } from "./ast.ts";
 import { collectKeys, hasHoles } from "./ast.ts";
 import { descsumCreate, CHILD_PATH_FORMS, rewriteDescriptorChildPath, stripChecksum } from "./checksum.ts";
 import { deriveAddressesLocal } from "../bitcoind/derive-local.ts";
-import { compileStages, aliasReuseKeys, stageKeyOrderVariants, type Nesting, type Stage } from "./stages.ts";
+import { compileStages, aliasReuseKeys, splitDisjuncts, stageKeyOrderVariants, type Nesting, type Stage } from "./stages.ts";
+
+
+function forcePkh(node: MsNode): MsNode {
+  switch (node.kind) {
+    case "pk":
+      return { ...node, kind: "pkh" };
+    case "multi":
+      return {
+        id: node.id,
+        kind: "thresh",
+        k: node.k,
+        children: node.keys.map((key, i) => {
+          const pk: MsNode = { id: `${node.id}_${i}`, kind: "pkh", key };
+          return i === 0 ? pk : { id: `${node.id}_a${i}`, kind: "wrap", wrap: "a", child: pk };
+        }),
+      };
+    case "and_v":
+    case "and_b":
+    case "or_i":
+    case "or_d":
+    case "or_c":
+    case "or_b":
+      return { ...node, left: forcePkh(node.left), right: forcePkh(node.right) };
+    case "andor":
+      return { ...node, x: forcePkh(node.x), y: forcePkh(node.y), z: forcePkh(node.z) };
+    case "thresh":
+      return { ...node, children: node.children.map(forcePkh) };
+    case "wrap":
+      return { ...node, child: forcePkh(node.child) };
+    default:
+      return node;
+  }
+}
 
 export function compileMiniscript(node: MsNode, compact = true): string {
   const raw = compileNode(node);
@@ -129,16 +162,22 @@ export function formatKeyExpr(k: KeyEntry): string {
  * A lone pk() or pkh() is native SegWit singlesig. Every other policy stays wsh().
  * An imported wsh(pk(…)) is a different address and is not rewritten.
  */
-export function wrapDescriptor(inner: string): string {
+const TAPROOT_NUMS = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+
+export function wrapDescriptor(inner: string, kind: "segwit" | "taproot" = "segwit", leaves?: string[]): string {
   const bare = inner.match(/^(?:pkh|pk)\(([^()]+)\)$/);
-  if (bare) return `wpkh(${bare[1]})`;
-  return `wsh(${inner})`;
+  if (bare) return kind === "taproot" ? `tr(${bare[1]})` : `wpkh(${bare[1]})`;
+  if (kind !== "taproot") return `wsh(${inner})`;
+  const parts = (leaves && leaves.length ? leaves : [inner]).filter(Boolean);
+  if (parts.length === 1) return `tr(${TAPROOT_NUMS},${parts[0]})`;
+  return `tr(${TAPROOT_NUMS},{${parts.join(",")}})`;
 }
 
 export function compileDescriptor(
   node: MsNode,
   keys: KeyEntry[],
   reuse = true,
+  outputKind: "segwit" | "taproot" = "segwit",
 ): { ok: boolean; miniscript: string; descriptor: string; error?: string } {
   if (hasHoles(node)) {
     return {
@@ -148,16 +187,21 @@ export function compileDescriptor(
       error: "Es fehlen noch Bausteine (leere Slots).",
     };
   }
-  const tree = reuse ? aliasReuseKeys(node) : node;
+  const base = reuse ? aliasReuseKeys(node) : node;
+  const tree = outputKind === "taproot" ? forcePkh(base) : base;
   const miniscript = compileMiniscript(tree);
   const inner = rewriteSortedMultiForCore(substituteKeys(miniscript, expandAliasKeys(tree, keys, reuse)), tree);
-  const descriptor = descsumCreate(wrapDescriptor(inner));
+  const leaves = outputKind === "taproot"
+    ? splitDisjuncts(tree).map((n) => rewriteSortedMultiForCore(substituteKeys(compileMiniscript(n), expandAliasKeys(n, keys, reuse)), n))
+    : undefined;
+  const descriptor = descsumCreate(wrapDescriptor(inner, outputKind, leaves));
   return { ok: true, miniscript, descriptor };
 }
 
 let cachedNode: MsNode | null = null;
 let cachedKeys: KeyEntry[] | undefined;
 let cachedReuse: boolean | undefined;
+let cachedKind: "segwit" | "taproot" | undefined;
 let cachedOut: ReturnType<typeof compileDescriptor> | null = null;
 
 /** Same root/keys refs (Zustand) skip a second compile in Interpreter / Export / Node. */
@@ -165,17 +209,19 @@ export function compileDescriptorCached(
   node: MsNode | null,
   keys: KeyEntry[],
   reuse = true,
+  outputKind: "segwit" | "taproot" = "segwit",
 ): ReturnType<typeof compileDescriptor> | null {
   if (!node) {
     cachedNode = null;
     cachedOut = null;
     return null;
   }
-  if (node === cachedNode && keys === cachedKeys && reuse === cachedReuse) return cachedOut;
+  if (node === cachedNode && keys === cachedKeys && reuse === cachedReuse && outputKind === cachedKind) return cachedOut;
   cachedNode = node;
   cachedKeys = keys;
   cachedReuse = reuse;
-  cachedOut = compileDescriptor(node, keys, reuse);
+  cachedKind = outputKind;
+  cachedOut = compileDescriptor(node, keys, reuse, outputKind);
   return cachedOut;
 }
 

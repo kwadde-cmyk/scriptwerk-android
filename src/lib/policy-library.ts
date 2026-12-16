@@ -15,6 +15,7 @@ export type PolicySnapshot = {
   reuseKeys: boolean;
   nesting: Nesting;
   mode: "easy" | "expert";
+  outputKind?: "segwit" | "taproot";
   maxOlder: MaxOlder;
   policyName: string;
   policyMode?: PolicyMode;

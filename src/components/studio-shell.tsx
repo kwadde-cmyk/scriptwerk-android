@@ -104,6 +104,7 @@ export function StudioShell() {
             <div className="absolute right-3 bottom-2 left-52 z-20 hidden flex-nowrap items-center justify-end gap-2 overflow-x-auto lg:flex">
               <AmountUnitSwitch />
               <ImportExportBar />
+              <OutputSwitch />
               <ModeSwitch />
               <LangSwitch locale={locale} setLocale={setLocale} label={t("header.language")} />
             </div>
@@ -111,6 +112,7 @@ export function StudioShell() {
           <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 lg:hidden">
             <AmountUnitSwitch />
             <ImportExportBar />
+            <OutputSwitch />
             <ModeSwitch />
             <LangSwitch locale={locale} setLocale={setLocale} label={t("header.language")} />
           </div>
@@ -481,6 +483,31 @@ function ExpertPanel({ pinInspector = false }: { pinInspector?: boolean }) {
           <NodeInspector />
         </div>
       </ScrollArea>
+    </div>
+  );
+}
+
+function OutputSwitch() {
+  const { t } = useT();
+  const kind = useStudio((s) => s.outputKind);
+  const setOutputKind = useStudio((s) => s.setOutputKind);
+  return (
+    <div role="group" aria-label={t("header.output")} className="flex shrink-0 flex-wrap gap-1.5">
+      {(["segwit", "taproot"] as const).map((code) => (
+        <button
+          key={code}
+          type="button"
+          aria-pressed={kind === code}
+          onClick={() => setOutputKind(code)}
+          className={
+            kind === code
+              ? "h-9 rounded-full bg-primary px-2.5 text-2xs tracking-wide text-primary-foreground"
+              : "h-9 rounded-full border border-border px-2.5 text-2xs tracking-wide text-fg-muted hover:bg-muted hover:text-fg"
+          }
+        >
+          {t(`header.${code}`)}
+        </button>
+      ))}
     </div>
   );
 }

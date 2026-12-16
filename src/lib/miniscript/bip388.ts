@@ -120,6 +120,7 @@ export function compileBip388(
   keys: KeyEntry[],
   name = "Scriptwerk",
   reuse = true,
+  outputKind: "segwit" | "taproot" = "segwit",
 ): Bip388CompileResult {
   const policyName = name.trim().slice(0, 64) || "Scriptwerk";
   if (hasHoles(node)) {
@@ -183,7 +184,7 @@ export function compileBip388(
     ok: true,
     policy: {
       name: policyName,
-      template: wrapDescriptor(inner),
+      template: wrapDescriptor(inner, outputKind),
       keys: policyKeys,
     },
     warnings,
@@ -237,9 +238,18 @@ export function isDefaultWpkh(template: string): boolean {
   return /^wpkh\(@0\/\*\*\)$/i.test(template.replace(/\s+/g, ""));
 }
 
+/** Ledger and BitBox take a lone tr(@0/**) as a default key-path policy. */
+export function isDefaultTr(template: string): boolean {
+  return /^tr\(@0\/\*\*\)$/i.test(template.replace(/\s+/g, ""));
+}
+
+export function isDefaultKeyPath(template: string): boolean {
+  return isDefaultWpkh(template) || isDefaultTr(template);
+}
+
 export function toLedgerTemplate(template: string): string {
   const raw = template.replace(/#[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{8}$/i, "").trim();
-  if (/^wpkh\(/i.test(raw.replace(/\s+/g, ""))) return raw.replace(/\s+/g, "");
+  if (/^(wpkh|tr)\(/i.test(raw.replace(/\s+/g, ""))) return raw.replace(/\s+/g, "");
   const rewritten = rewriteSortedMultiForCore(raw);
   const wrap = rewritten.match(/^wsh\((.*)\)\s*$/is);
   let inner = wrap ? wrap[1]! : rewritten;
@@ -291,10 +301,11 @@ export function ledgerPolicyReady(policy: Bip388Policy): { ok: true; policy: Bip
   if (missing.length) {
     return { ok: false, error: "hw.err.needKeys" };
   }
-  if (isDefaultWpkh(prepared.template)) {
+  if (isDefaultWpkh(prepared.template) || isDefaultTr(prepared.template)) {
     if (prepared.keys.length !== 1) return { ok: false, error: "hw.err.needKeys" };
     return { ok: true, policy: prepared };
   }
+  // tr(KEY,TREE) is a normal BIP388 policy. Ledger Bitcoin app >= 2.2.0, BitBox02 firmware >= 9.21.0.
   if (!prepared.template.startsWith("wsh(")) {
     return { ok: false, error: "hw.err.template" };
   }

@@ -26,8 +26,12 @@ export function rejectSecrets(text: string): string | null {
 
 export function rejectTaproot(text: string): string | null {
   const s = text.replace(/\s+/g, "");
-  if (/\btr\(/i.test(s) || /\bmusig\(/i.test(s)) return "import.err.taproot";
+  if (/\bmusig\(/i.test(s)) return "import.err.taproot";
   return null;
+}
+
+export function isTaprootDescriptor(src: string): boolean {
+  return /^tr\(/i.test(stripChecksum(src.replace(/\s+/g, "")));
 }
 
 export function sourceFromParse(p: ParseResult): string {
@@ -35,7 +39,8 @@ export function sourceFromParse(p: ParseResult): string {
   if (p.wrapper === "wpkh") {
     const key = p.rawInner.match(/^(?:pkh|pk)\((.*)\)$/)?.[1] ?? p.rawInner;
     body = `wpkh(${key})`;
-  } else if (p.wrapper === "wsh") body = `wsh(${p.rawInner})`;
+  } else if (p.wrapper === "tr") body = `tr(${p.rawInner})`;
+  else if (p.wrapper === "wsh") body = `wsh(${p.rawInner})`;
   else if (p.wrapper === "sh_wsh") body = `sh(wsh(${p.rawInner}))`;
   return p.checksum ? `${body}#${p.checksum}` : body;
 }
@@ -44,13 +49,21 @@ export function ensureDescriptor(src: string): string {
   const compact = src.replace(/\s+/g, "");
   if (!compact) return "";
   let body = stripChecksum(compact);
-  if (/^wpkh\(/i.test(body)) return descsumCreate(body);
+  if (/^wpkh\(/i.test(body) || /^tr\(/i.test(body)) return descsumCreate(body);
   if (!/^(wsh|sh)\(/i.test(body)) body = `wsh(${body})`;
   return descsumCreate(body);
 }
 
 export function isWpkhDescriptor(src: string): boolean {
   return /^wpkh\(/i.test(stripChecksum(src.replace(/\s+/g, "")));
+}
+
+/** Key-path Taproot: tr(one key), no script tree. */
+export function isTrKeyPath(src: string): boolean {
+  const body = stripChecksum(src.replace(/\s+/g, ""));
+  const m = body.match(/^tr\((.*)\)$/i);
+  if (!m) return false;
+  return !m[1]!.includes(",") && !m[1]!.includes("{");
 }
 
 export function descriptorsEquivalent(a: string, b: string): boolean {
@@ -66,6 +79,8 @@ export function miniscriptInner(desc: string): string {
   if (wsh) return wsh[1]!;
   const wpkh = body.match(/^wpkh\((.*)\)\s*$/i);
   if (wpkh) return `pk(${wpkh[1]})`;
+  const tr = body.match(/^tr\((.*)\)\s*$/i);
+  if (tr) return tr[1]!;
   return body;
 }
 
@@ -82,6 +97,7 @@ export function compiledForStudio(s: {
   root: MsNode | null;
   keys: KeyEntry[];
   reuseKeys: boolean;
+  outputKind?: "segwit" | "taproot";
 }): ReturnType<typeof compileDescriptor> | null {
   if (policyIsFrozen(s.policyMode) && s.originalDescriptor) {
     if (frozenCache?.src === s.originalDescriptor) return frozenCache.out;
@@ -89,7 +105,7 @@ export function compiledForStudio(s: {
     frozenCache = { src: s.originalDescriptor, out };
     return out;
   }
-  return compileDescriptorCached(s.root, s.keys, s.reuseKeys);
+  return compileDescriptorCached(s.root, s.keys, s.reuseKeys, s.outputKind === "taproot" ? "taproot" : "segwit");
 }
 
 export function inferReuse(stages: Stage[]): boolean {

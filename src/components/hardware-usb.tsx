@@ -92,7 +92,7 @@ function HardwareDialogBody() {
 
   const pending = keys.find((k) => k.id === pendingKeyId) ?? null;
   const bip = useMemo(
-    () => (!frozen && dialogOpen && root ? compileBip388(root, keys, walletName, reuseKeys) : null),
+    () => (!frozen && dialogOpen && root ? compileBip388(root, keys, walletName, reuseKeys, useStudio.getState().outputKind) : null),
     [frozen, dialogOpen, root, keys, reuseKeys, walletName],
   );
   const ready = Boolean(session);
@@ -315,7 +315,7 @@ function AddressCheckPanel({
   const [done, setDone] = useState(false);
 
   const bip = useMemo(
-    () => (root ? compileBip388(root, keys, walletName, reuseKeys) : null),
+    () => (root ? compileBip388(root, keys, walletName, reuseKeys, useStudio.getState().outputKind) : null),
     [root, keys, walletName, reuseKeys],
   );
   const compiled = useStudio(compiledForStudio);

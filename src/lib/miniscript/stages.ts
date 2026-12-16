@@ -394,7 +394,7 @@ function unwrap(n: MsNode): MsNode {
   return n;
 }
 
-function splitDisjuncts(n: MsNode): MsNode[] {
+export function splitDisjuncts(n: MsNode): MsNode[] {
   n = unwrap(n);
   if (n.kind === "or_i" || n.kind === "or_d" || n.kind === "or_c" || n.kind === "or_b") {
     return [...splitDisjuncts(n.left), ...splitDisjuncts(n.right)];

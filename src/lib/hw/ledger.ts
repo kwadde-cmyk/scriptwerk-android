@@ -20,7 +20,7 @@ export async function openLedgerSession(): Promise<HwSession> {
 
 import type { Bip388Policy } from "@/lib/miniscript/bip388";
 import { withPartialSigs } from "@/lib/tx/psbt";
-import { ledgerPolicyReady, isDefaultWpkh } from "@/lib/miniscript/bip388";
+import { ledgerPolicyReady, isDefaultKeyPath, isDefaultTr, isDefaultWpkh } from "@/lib/miniscript/bip388";
 import { alignLedgerOrigin, isHmacHex, policyCacheKey } from "./address-check.ts";
 import { formatOrigin, hwErrorMessage, normalizeHwPath, pathToDerivation, type HwSession } from "./types.ts";
 import { installNativeUsbPolyfill } from "./native-usb.ts";
@@ -125,12 +125,13 @@ async function openLedgerSessionInner(): Promise<HwSession> {
     const keys = ready.policy.keys.map((k) => alignLedgerOrigin(k.origin, fingerprint, coin));
     if (keys.some((o) => !o)) throw new Error("hw.err.needKeys");
     if (isDefaultWpkh(ready.policy.template)) return new DefaultWalletPolicy("wpkh(@0/**)", keys[0]!);
+    if (isDefaultTr(ready.policy.template)) return new DefaultWalletPolicy("tr(@0/**)", keys[0]!);
     const name = ready.policy.name.slice(0, 16);
     return new WalletPolicy(name, ready.policy.template, keys);
   }
 
   function hmacBuffer(policy: Bip388Policy, hex: string): Buffer | null {
-    if (isDefaultWpkh(policy.template)) return null;
+    if (isDefaultKeyPath(policy.template)) return null;
     if (!isHmacHex(hex)) throw new Error("hw.err.needHmac");
     return Buffer.from(hex, "hex");
   }

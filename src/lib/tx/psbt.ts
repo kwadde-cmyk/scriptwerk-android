@@ -61,7 +61,16 @@ export function btcToSats(btc: number): number {
 }
 
 /** Virtual bytes for a segwit spend. `scriptBytes` is the full witness script, not just the branch being spent. */
-export function estimateVbytes(opts: { inputs: number; outputs: string[]; sigs: number; keys: number; scriptBytes?: number }): number {
+export function estimateVbytes(opts: { inputs: number; outputs: string[]; sigs: number; keys: number; scriptBytes?: number; taproot?: boolean }): number {
+  if (opts.taproot) {
+    const inputs = Math.max(0, Math.floor(opts.inputs));
+    let outputs = 0;
+    for (const address of opts.outputs) outputs += outputVbytes(address);
+    const witness = 1 + 65;
+    const nonWitness = 4 + 1 + inputs * 41 + 1 + outputs + 4;
+    const weight = nonWitness * 4 + 2 + inputs * witness;
+    return Math.max(1, Math.ceil(weight / 4));
+  }
   const inputs = Math.max(0, Math.floor(opts.inputs));
   const sigs = Math.max(1, Math.floor(opts.sigs));
   const keys = Math.max(sigs, Math.floor(opts.keys));
@@ -236,6 +245,7 @@ export type ScriptSpot = {
   address: string;
   witnessScript: string;
   derivations: KeyDerivation[];
+  tapInternal?: string;
 };
 
 export function buildPsbt(plan: SpendPlan, meta?: { inputs?: ScriptSpot[]; outputs?: (ScriptSpot | null)[] }): string {
@@ -250,8 +260,14 @@ export function buildPsbt(plan: SpendPlan, meta?: { inputs?: ScriptSpot[]; outpu
     value.set(script, 9);
     const entries: { key: Uint8Array; value: Uint8Array }[] = [{ key: Uint8Array.of(0x01), value }];
     const spot = meta?.inputs?.[i];
-    if (spot?.witnessScript) entries.push({ key: Uint8Array.of(0x05), value: hexToBytes(spot.witnessScript) });
-    for (const deriv of spot?.derivations ?? []) entries.push(derivationEntry(0x06, deriv));
+    if (spot?.tapInternal) {
+      const internal = hexToBytes(spot.tapInternal);
+      if (internal.length === 32) entries.push({ key: Uint8Array.of(0x17), value: internal });
+      for (const deriv of spot?.derivations ?? []) entries.push(tapDerivationEntry(deriv));
+    } else {
+      if (spot?.witnessScript) entries.push({ key: Uint8Array.of(0x05), value: hexToBytes(spot.witnessScript) });
+      for (const deriv of spot?.derivations ?? []) entries.push(derivationEntry(0x06, deriv));
+    }
     parts.push(mapOf(entries));
   });
   plan.outputs.forEach((_, i) => {
@@ -286,6 +302,21 @@ export async function expandSpots(
   if (body.error?.message) throw new Error(body.error.message);
   if (res.status >= 400 || !Array.isArray(body.result?.items)) throw new Error("tx.err.script");
   return body.result.items;
+}
+
+function tapDerivationEntry(deriv: KeyDerivation): { key: Uint8Array; value: Uint8Array } {
+  const pub = hexToBytes(deriv.pubkey);
+  if (pub.length !== 32) throw new Error("tx.err.script");
+  const key = new Uint8Array(1 + pub.length);
+  key[0] = 0x16;
+  key.set(pub, 1);
+  const idxs = pathIndexes(deriv.path);
+  const fp = hexToBytes(deriv.fingerprint.replace(/^0x/i, "").padStart(8, "0").slice(0, 8));
+  if (fp.length !== 4) throw new Error("tx.err.script");
+  const value = new Uint8Array(4 + idxs.length * 4);
+  value.set(fp, 0);
+  idxs.forEach((n, i) => value.set(u32(n), 4 + i * 4));
+  return { key, value };
 }
 
 function derivationEntry(scope: number, deriv: KeyDerivation): { key: Uint8Array; value: Uint8Array } {

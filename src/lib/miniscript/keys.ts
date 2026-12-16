@@ -1264,3 +1264,23 @@ export function attachChildOrReplace(entry: KeyEntry, text: string): ApplyKeyRes
   }
   return applyKeyMaterial(parent, text);
 }
+
+
+/** Purpose of a derivation path: 86' taproot, 84'/49'/44' segwit family, 48' multisig. */
+export function pathPurpose(path: string): "taproot" | "segwit" | "multi" | "other" {
+  const p = path.replace(/^m\//, "").trim();
+  const first = p.split("/")[0]?.replace(/h$/i, "'") ?? "";
+  if (first === "86'") return "taproot";
+  if (first === "84'" || first === "49'" || first === "44'") return "segwit";
+  if (first === "48'") return "multi";
+  return "other";
+}
+
+/** Warning key if the path does not match the selected output. Empty if fine. */
+export function pathOutputWarning(path: string, kind: "segwit" | "taproot"): string | null {
+  const purpose = pathPurpose(path);
+  if (!path.trim() || purpose === "other") return "keys.err.path";
+  if (kind === "taproot" && purpose === "segwit") return "keys.err.pathTaproot";
+  if (kind === "segwit" && purpose === "taproot") return "keys.err.pathSegwit";
+  return null;
+}

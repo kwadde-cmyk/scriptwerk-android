@@ -66,7 +66,14 @@ export function parseAny(input: string): ParseResult {
   } else if (inner.startsWith("sh(wsh(") && inner.endsWith("))")) {
     wrapper = "sh_wsh";
     inner = inner.slice(7, -2);
-  } else if (inner.startsWith("tr(") || inner.startsWith("musig(")) {
+  } else if (/^tr\(/i.test(inner) && inner.endsWith(")")) {
+    return {
+      node: { id: uid(), kind: "unknown", name: "tr", raw: inner },
+      wrapper: "tr",
+      checksum,
+      rawInner: inner.slice(3, -1),
+    };
+  } else if (inner.startsWith("musig(")) {
     throw new Error("import.err.taproot");
   }
 

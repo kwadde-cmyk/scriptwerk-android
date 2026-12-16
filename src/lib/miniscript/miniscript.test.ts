@@ -1606,11 +1606,11 @@ describe("imported policy mode", () => {
     assert.equal(after.originalDescriptor, "");
   });
 
-  it("rejects taproot and private material before raw mode", () => {
-    assert.equal(assertImportableText("tr(A)"), "import.err.taproot");
-    assert.equal(assertImportableText("wsh(tr(A))"), "import.err.taproot");
+  it("accepts tr() and still rejects musig and private material", () => {
+    assert.equal(assertImportableText("tr(A)"), null);
+    assert.equal(parseAny("tr(A)").wrapper, "tr");
     assert.equal(assertImportableText("wsh(musig(A,B))"), "import.err.taproot");
-    assert.throws(() => parseAny("tr(A)"), /import.err.taproot/);
+    assert.throws(() => parseAny("musig(A,B)"), /import.err.taproot/);
     assert.throws(() => parseAny("wsh(pk(A))#zzzzzzzz"), /import.err.checksum/);
     assert.equal(
       assertImportableText("wsh(pk(xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi))"),

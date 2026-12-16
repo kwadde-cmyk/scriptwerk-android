@@ -14,6 +14,7 @@ import {
   orderMasterNames,
   parseChildKey,
   parseKeyList,
+  pathOutputWarning,
   peelKeysFromText,
   applyKeyNames,
   relabelKeysFromA,
@@ -28,6 +29,7 @@ import { materializeWalletPolicy, parseScriptwerkBundle, parseWalletPolicy } fro
 import {
   assertImportableText,
   classifyImportedPolicy,
+  isTaprootDescriptor,
   inferReuse,
   isPolicyMode,
   policyIsFrozen,
@@ -60,6 +62,7 @@ type Snapshot = {
   reuseKeys: boolean;
   nesting: Nesting;
   mode: StudioMode;
+  outputKind: OutputKind;
   maxOlder: MaxOlder;
   policyMode: PolicyMode;
   originalDescriptor: string;
@@ -77,6 +80,7 @@ function snapOf(s: Snapshot): Snapshot {
     reuseKeys: s.reuseKeys,
     nesting: s.nesting,
     mode: s.mode,
+    outputKind: s.outputKind,
     maxOlder: s.maxOlder,
     policyMode: s.policyMode,
     originalDescriptor: s.originalDescriptor,
@@ -87,6 +91,11 @@ function snapOf(s: Snapshot): Snapshot {
 const HISTORY = 40;
 
 export type StudioMode = "easy" | "expert";
+export type OutputKind = "segwit" | "taproot";
+
+export function isOutputKind(v: unknown): v is OutputKind {
+  return v === "segwit" || v === "taproot";
+}
 
 function looksExpert(s: { reuseKeys: boolean; nesting: Nesting; stages: Stage[]; maxOlder?: MaxOlder }): boolean {
   return (
@@ -97,10 +106,10 @@ function looksExpert(s: { reuseKeys: boolean; nesting: Nesting; stages: Stage[];
   );
 }
 
-function easyStages(stages: Stage[]): Stage[] {
+function easyStages(stages: Stage[], taproot = false): Stage[] {
   return stages.map((s) => ({
     ...s,
-    hash: false,
+    hash: taproot ? true : false,
     andv: false,
     sorted: false,
     delay: s.lock === "after" ? s.delay : Math.min(s.delay, 65534),
@@ -117,6 +126,7 @@ interface StudioState {
   reuseKeys: boolean;
   nesting: Nesting;
   mode: StudioMode;
+  outputKind: OutputKind;
   maxOlder: MaxOlder;
   policyMode: PolicyMode;
   originalDescriptor: string;
@@ -133,6 +143,7 @@ interface StudioState {
   setReuseKeys: (v: boolean) => void;
   setNesting: (v: Nesting) => void;
   setMode: (mode: StudioMode) => void;
+  setOutputKind: (kind: OutputKind) => void;
   setMaxOlder: (n: MaxOlder) => void;
   setLocale: (locale: Locale) => void;
   setAmountUnit: (unit: AmountUnit) => void;
@@ -212,6 +223,7 @@ function finishImportedPolicy(
     liftWarning: classified.liftWarning ?? "",
     reuseKeys: classified.reuseKeys,
     nesting: classified.nesting,
+    outputKind: isTaprootDescriptor(classified.originalDescriptor || source) ? ("taproot" as const) : ("segwit" as const),
     selectedStageId: null as string | null,
     savedId: null as string | null,
     cleanSig: "",
@@ -371,6 +383,7 @@ export const useStudio = create<StudioState>()(
       reuseKeys: false,
       nesting: "late",
       mode: "easy",
+      outputKind: "segwit",
       maxOlder: 65534,
       policyMode: "stages",
       originalDescriptor: "",
@@ -404,6 +417,23 @@ export const useStudio = create<StudioState>()(
         }
         mutate({ nesting });
       },
+      setOutputKind: (outputKind) => {
+        if (!isOutputKind(outputKind)) return;
+        const cur = get();
+        if (!policyIsFrozen(cur.policyMode)) {
+          mutate({
+            outputKind,
+            stages: cur.stages.map((s) => ({
+              ...s,
+              hash: outputKind === "taproot",
+              sorted: false,
+              andv: false,
+            })),
+          });
+          return;
+        }
+        mutate({ outputKind });
+      },
       setMode: (mode) => {
         if (mode === "expert") {
           mutate({ mode });
@@ -420,7 +450,7 @@ export const useStudio = create<StudioState>()(
             mode: "easy",
             reuseKeys: false,
             maxOlder: 65534,
-            ...applyStageTree(easyStages(stages), keys, network, false, "late"),
+            ...applyStageTree(easyStages(stages, cur.outputKind === "taproot"), keys, network, false, "late"),
           });
           return;
         }
@@ -492,6 +522,7 @@ export const useStudio = create<StudioState>()(
           reuseKeys: Boolean(snap.reuseKeys),
           nesting: snap.nesting === "early" ? "early" : "late",
           mode: snap.mode === "expert" ? "expert" : "easy",
+          outputKind: snap.outputKind === "taproot" || isTaprootDescriptor(snap.originalDescriptor ?? "") ? "taproot" : "segwit",
           maxOlder: snap.maxOlder === 65535 ? 65535 : 65534,
           policyName: (snap.policyName || "").slice(0, 80),
           policyMode,
@@ -811,7 +842,8 @@ export const useStudio = create<StudioState>()(
           set({ importError: t(get().locale, "import.noXpubs") });
           return;
         }
-        mutate({ keys: mergeKeyLists(get().keys, keyList), importError: null });
+        const warn = keyList.map((k) => pathOutputWarning(k.derivation, get().outputKind)).find(Boolean);
+        mutate({ keys: mergeKeyLists(get().keys, keyList), importError: warn ? t(get().locale, warn) : null });
       },
       importKeyText: (id, text) => {
         const target = get().keys.find((k) => k.id === id);
@@ -895,11 +927,12 @@ export const useStudio = create<StudioState>()(
         }
         const result = applyKeyMaterial(target, text);
         if (!result.ok) return localizeMessage(get().locale, result.error);
+        const warn = pathOutputWarning(result.key.derivation, get().outputKind);
         mutate({
           keys: get().keys.map((k) => (k.id === id ? result.key : k)),
-          importError: null,
+          importError: warn ? t(get().locale, warn) : null,
         });
-        return null;
+        return warn ? t(get().locale, warn) : null;
       },
       importChildText: (id, text, opts) => {
         const target = get().keys.find((k) => k.id === id);

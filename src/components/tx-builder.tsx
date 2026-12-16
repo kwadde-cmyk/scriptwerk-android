@@ -12,7 +12,7 @@ import { lockWhen, keyHeadline } from "@/lib/miniscript/keys";
 import { coinsForPresent, inScope, openPathIndexes, pickPath, stageNeeds, type PathNeed, type RecoveryScope } from "@/lib/miniscript/recovery-select";
 import { coinLabel } from "@/lib/bip329";
 import { SpendCheckCard } from "@/components/spend-check";
-import { compiledForStudio, isWpkhDescriptor } from "@/lib/miniscript/policy-mode";
+import { compiledForStudio, isTrKeyPath, isWpkhDescriptor } from "@/lib/miniscript/policy-mode";
 import { broadcastRawTx } from "@/lib/bitcoind/rpc";
 import { compileBip388 } from "@/lib/miniscript/bip388";
 import { useBitcoind } from "@/store/bitcoind";
@@ -201,16 +201,18 @@ function SendPane({
   const suggested = useMemo(() => suggestChange(addresses, avoidSet(selected, rows)), [addresses, selected, rows]);
   const changeValue = changeEdited ? change : (suggested?.address ?? "");
   const size = spendSize(stages, reuse, pathIndex ?? 0);
-  const scriptBytes = compiled?.ok && !isWpkhDescriptor(compiled.descriptor) ? witnessScriptBytes(compiled.miniscript) : 0;
+  const scriptBytes = compiled?.ok && !isWpkhDescriptor(compiled.descriptor) && !isTrKeyPath(compiled.descriptor) ? witnessScriptBytes(compiled.miniscript) : 0;
   const entered = rows.filter((r) => r.address.trim());
   const gross = entered.reduce((s, r) => s + rowSats(r), 0);
   const inputSats = selected.reduce((s, c) => s + btcToSats(c.amount), 0);
+  const taproot = Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor));
   const vbytes = estimateVbytes({
     inputs: Math.max(1, selected.length),
     outputs: [...entered.map((r) => r.address), ...(changeValue ? [changeValue] : [""])],
     sigs: size.sigs,
     keys: size.keys,
     scriptBytes,
+    taproot,
   });
   const feeSats = resolveFee(feeSource, rate, feeAbs, vbytes);
   const lockBlocks = maxBlocksLeft(selected, tip, stages, reuse, root, pathIndex);
@@ -517,7 +519,7 @@ export function RecoveryTab() {
   });
   const needPaths = [...new Set(rows.map((r) => r.pathIndex))];
   const recLock = rows.reduce((max, row) => Math.max(max, row.paths[row.pathIndex]?.blocksLeft ?? 0), 0);
-  const scriptBytes = compiled?.ok && !isWpkhDescriptor(compiled.descriptor) ? witnessScriptBytes(compiled.miniscript) : 0;
+  const scriptBytes = compiled?.ok && !isWpkhDescriptor(compiled.descriptor) && !isTrKeyPath(compiled.descriptor) ? witnessScriptBytes(compiled.miniscript) : 0;
   const tagged = visible.filter((c) => c.tag.trim());
   const allMerge = tagged.length > 0 && tagged.every((c) => mergeOn.includes(c.id));
 
@@ -539,7 +541,7 @@ export function RecoveryTab() {
         if (!bundle.dest) throw new Error("tx.err.fresh");
         if (bundle.members.some((m) => bundle.dest === m.coin.address)) throw new Error("tx.err.reuse");
         const size = spendSize(stages, reuse, bundle.pathIndex);
-        const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest], sigs: size.sigs, keys: size.keys, scriptBytes });
+        const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) });
         const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
         const total = bundle.members.reduce((sum, m) => sum + btcToSats(m.coin.amount), 0);
         const locks = pathLock(stages, bundle.pathIndex);
@@ -650,7 +652,7 @@ export function RecoveryTab() {
   for (const bundle of bundles) {
     if (!readyIds.has(bundle.id)) continue;
     const size = spendSize(stages, reuse, bundle.pathIndex);
-    const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes });
+    const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) });
     const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
     const total = bundle.members.reduce((sum, m) => sum + btcToSats(m.coin.amount), 0);
     readyOut += Math.max(0, total - feeSats);
@@ -761,7 +763,7 @@ export function RecoveryTab() {
       </section>
       <FeePair
         id="tx-rec-fee"
-        vbytes={sample ? estimateVbytes({ inputs: sample.members.length, outputs: [sample.dest || ""], sigs: sampleSize.sigs, keys: sampleSize.keys, scriptBytes }) : 0}
+        vbytes={sample ? estimateVbytes({ inputs: sample.members.length, outputs: [sample.dest || ""], sigs: sampleSize.sigs, keys: sampleSize.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) }) : 0}
         rate={rate}
         abs={feeAbs}
         source={feeSource}
@@ -774,7 +776,7 @@ export function RecoveryTab() {
         {bundles.map((bundle) => {
           const psbt = built.find((b) => b.id === bundle.id)?.psbt ?? "";
           const size = spendSize(stages, reuse, bundle.pathIndex);
-          const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes });
+          const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) });
           const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
           const total = bundle.members.reduce((sum, m) => sum + btcToSats(m.coin.amount), 0);
           const outSats = Math.max(0, total - feeSats);
@@ -971,7 +973,8 @@ function RecoverySignDialog({
   const queue = forKey.filter((item) => waiting(item, keyName));
   const current = queue[0];
   const leftSigs = items.reduce((n, item) => n + gapOf(item), 0);
-  const wpkh = Boolean(compiled?.ok && isWpkhDescriptor(compiled.descriptor));
+  const wpkh = Boolean(compiled?.ok && (isWpkhDescriptor(compiled.descriptor) || isTrKeyPath(compiled.descriptor)));
+  const taprootTree = Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor));
   const registerFirst = transport === "ledger" && !wpkh && !isHmacHex(hmac);
 
   function take(text: string) {
@@ -1091,6 +1094,7 @@ function RecoverySignDialog({
                   <span className="mt-0.5 block text-xs text-fg-muted">{t("rec.txGap", { n: gapOf(current) })}</span>
                 </p>
                 {registerFirst ? <p className="text-xs text-pretty text-fg-muted">{t("rec.ledgerReg")}</p> : null}
+                {taprootTree && (transport === "ledger" || transport === "bitbox") ? <p className="text-xs text-pretty text-fg-muted">{t("hw.taprootNeed")}</p> : null}
                 {transport === "qr" ? (
                   <>
                     <QrPreview value={current.psbt} label={t("tx.exportQr")} />
@@ -1612,7 +1616,7 @@ async function walletMeta(descriptor: string, list: WatchAddr[], inputs: string[
   spots.forEach((spot, i) => {
     const item = expanded[i];
     const expected = list.find((a) => (a.kind === "change" ? 1 : 0) === spot.change && a.index === spot.index);
-    if ((!item?.witnessScript && !isWpkhDescriptor(descriptor)) || !item?.derivations?.length || item.address !== expected?.address) throw new Error("tx.err.script");
+    if ((!item?.witnessScript && !isWpkhDescriptor(descriptor) && !isTrKeyPath(descriptor)) || !item?.derivations?.length || item.address !== expected?.address) throw new Error("tx.err.script");
     by.set(`${spot.change}:${spot.index}`, item);
   });
   const resolved = ids.map((id) => (id ? by.get(id) ?? null : null));
