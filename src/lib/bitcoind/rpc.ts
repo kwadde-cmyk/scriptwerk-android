@@ -155,9 +155,22 @@ export async function nodeFetch(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-function classifyFetchError(err: unknown): Error {
+export function classifyFetchError(err: unknown): Error {
   const msg = err instanceof Error ? err.message : String(err);
-  if (/abort|timeout/i.test(msg)) return new Error("node.err.unreachable");
+  if (/^node\.err\.[A-Za-z]+$/.test(msg.trim())) {
+    return err instanceof Error ? err : new Error(msg.trim());
+  }
+  if (/abort|timeout|timed out|deadline/i.test(msg)) return new Error("node.err.unreachable");
+  if (/cert|ssl|tls|handshake|trust anchor|unable to verify|CERT_/i.test(msg)) {
+    return new Error("node.err.tls");
+  }
+  if (
+    /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ECONNRESET|failed to connect|connection refused|network is unreachable|host unreachable/i.test(
+      msg,
+    )
+  ) {
+    return new Error("node.err.unreachable");
+  }
   return new Error("node.err.blocked");
 }
 
