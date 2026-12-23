@@ -87,6 +87,57 @@ function assertContains(file, needles) {
   }
 }
 
+function assertNotContains(file, needles) {
+  const src = readFileSync(file, "utf8");
+  const found = needles.filter((n) => src.includes(n));
+  if (found.length) {
+    throw new Error(`[sync] ${relative(root, file)} still has: ${found.join(", ")}`);
+  }
+}
+
+const OLD_CLASSIFY_FETCH_ERROR = `function classifyFetchError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/abort|timeout/i.test(msg)) return new Error("node.err.unreachable");
+  return new Error("node.err.blocked");
+}`;
+
+function classifyFetchErrorFn(exported) {
+  return `${exported ? "export " : ""}function classifyFetchError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/^node\\.err\\.[A-Za-z]+$/.test(msg.trim())) {
+    return err instanceof Error ? err : new Error(msg.trim());
+  }
+  if (/abort|timeout|timed out|deadline/i.test(msg)) return new Error("node.err.unreachable");
+  if (/cert|ssl|tls|handshake|trust anchor|unable to verify|CERT_/i.test(msg)) {
+    return new Error("node.err.tls");
+  }
+  if (
+    /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ECONNRESET|failed to connect|connection refused|network is unreachable|host unreachable/i.test(
+      msg,
+    )
+  ) {
+    return new Error("node.err.unreachable");
+  }
+  return new Error("node.err.blocked");
+}`;
+}
+
+/** Keep startos PR classifyFetchError; upgrade the old timeout-or-blocked mapper. */
+function classifyFetchErrorKeepsCodes(src) {
+  return src.includes("/^node\\.err\\.[A-Za-z]+$/") || src.includes("Already-classified codes pass through");
+}
+
+function patchClassifyFetchError(src) {
+  if (classifyFetchErrorKeepsCodes(src)) return src;
+  if (src.includes(`export ${OLD_CLASSIFY_FETCH_ERROR}`)) {
+    return src.replace(`export ${OLD_CLASSIFY_FETCH_ERROR}`, classifyFetchErrorFn(true));
+  }
+  if (src.includes(OLD_CLASSIFY_FETCH_ERROR)) {
+    return src.replace(OLD_CLASSIFY_FETCH_ERROR, classifyFetchErrorFn(true));
+  }
+  return src;
+}
+
 function patchRpc(src) {
   let out = src;
   out = insertOnce(
@@ -116,13 +167,10 @@ function patchRpc(src) {
   }
 }
 
-function classifyFetchError(err: unknown): Error {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/abort|timeout/i.test(msg)) return new Error("node.err.unreachable");
-  return new Error("node.err.blocked");
-}`,
+${classifyFetchErrorFn(true)}`,
     );
   }
+  out = patchClassifyFetchError(out);
 
   out = insertOnce(
     out,
@@ -419,7 +467,7 @@ function patchStore(src) {
             const probe = await withDeadline(
               probeNode({ url: nodeUrl, username: creds.username, password: creds.password }),
               10000,
-              native ? "node.err.blockedPhone" : "node.err.phoneNoBridge",
+              native ? "node.err.unreachable" : "node.err.phoneNoBridge",
             );
             set({
               status: "ready",
@@ -442,12 +490,13 @@ function patchStore(src) {
             });
             return;
           } catch (e) {
-            const msg = e instanceof Error ? e.message : "node.err.blockedPhone";
+            const fallback = native ? "node.err.unreachable" : "node.err.phoneNoBridge";
+            const msg = e instanceof Error && e.message ? e.message : fallback;
             set({
               status: "error",
               probe: null,
               bridge: "off",
-              error: native ? "node.err.blockedPhone" : msg,
+              error: msg,
             });
             return;
           }
@@ -512,6 +561,11 @@ const I18N_NODE = [
     "node.err.phoneNoBridge",
     "Direktverbindung ohne Brücke fehlgeschlagen.",
     "Direct connection without a bridge failed.",
+  ],
+  [
+    "node.err.tls",
+    "TLS/Zertifikat fehlgeschlagen. Bei https mit eigenem Zertifikat die Root-CA vertrauen, dann erneut verbinden.",
+    "TLS/certificate failed. For https with a custom certificate, trust the root CA, then connect again.",
   ],
 ];
 
@@ -769,11 +823,19 @@ try {
     "nativeElectrumPing",
     "nativeElectrumTip",
     "function classifyFetchError",
+    "export function classifyFetchError",
     "throw classifyFetchError(err)",
+    "/^node\\.err\\.[A-Za-z]+$/",
+    "node.err.tls",
   ]);
   assertContains(join(root, "src/lib/tx/psbt.ts"), ["nativeExpandSpots"]);
   assertContains(elPath, ["export function nativeIndexerHostAllowed", "export function formatElectrumVersion"]);
-  assertContains(join(root, "src/store/bitcoind.ts"), ["skipNodeBridge"]);
+  assertContains(join(root, "src/store/bitcoind.ts"), [
+    "skipNodeBridge",
+    "error: msg,",
+    'native ? "node.err.unreachable" : "node.err.phoneNoBridge"',
+  ]);
+  assertNotContains(join(root, "src/store/bitcoind.ts"), ['error: native ? "node.err.blockedPhone" : msg']);
   assertContains(join(root, "src/lib/hw/types.ts"), ["hasWebHid()", 'from "../platform.ts"']);
   assertContains(join(root, "src/lib/hw/ledger.ts"), [
     'import { installNativeUsbPolyfill } from "./native-usb.ts"',

@@ -111,7 +111,7 @@ export const useBitcoind = create<BitcoindState>()(
             const probe = await withDeadline(
               probeNode({ url: nodeUrl, username: creds.username, password: creds.password }),
               10000,
-              native ? "node.err.blockedPhone" : "node.err.phoneNoBridge",
+              native ? "node.err.unreachable" : "node.err.phoneNoBridge",
             );
             set({
               status: "ready",
@@ -134,12 +134,13 @@ export const useBitcoind = create<BitcoindState>()(
             });
             return;
           } catch (e) {
-            const msg = e instanceof Error ? e.message : "node.err.blockedPhone";
+            const fallback = native ? "node.err.unreachable" : "node.err.phoneNoBridge";
+            const msg = e instanceof Error && e.message ? e.message : fallback;
             set({
               status: "error",
               probe: null,
               bridge: "off",
-              error: native ? "node.err.blockedPhone" : msg,
+              error: msg,
             });
             return;
           }
