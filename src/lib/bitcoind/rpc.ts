@@ -155,6 +155,7 @@ export async function nodeFetch(url: string, init: RequestInit): Promise<Respons
   }
 }
 
+/** Map a transport failure to a node.err.* code. Already-classified codes pass through. */
 export function classifyFetchError(err: unknown): Error {
   const msg = err instanceof Error ? err.message : String(err);
   if (/^node\.err\.[A-Za-z]+$/.test(msg.trim())) {

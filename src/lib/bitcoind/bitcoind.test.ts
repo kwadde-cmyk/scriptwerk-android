@@ -10,6 +10,7 @@ import {
   hostProxyIsStartosSource,
   normalizeRpcUrl,
   splitCookie,
+  classifyFetchError,
 } from "./rpc.ts";
 import { descsumCreate } from "../miniscript/checksum.ts";
 
@@ -78,6 +79,16 @@ describe("bitcoind rpc helpers", () => {
     assert.match(href, /postMessage\(d,"\*"\)/);
     assert.doesNotMatch(href, /%22/);
     assert.equal(href.length < 8192, true);
+  });
+
+  it("classifies RPC transport errors without dropping the real cause", () => {
+    assert.equal(classifyFetchError(new Error("node.err.auth")).message, "node.err.auth");
+    assert.equal(classifyFetchError(new Error("node.err.unreachable")).message, "node.err.unreachable");
+    assert.equal(classifyFetchError(new Error("The operation was aborted due to timeout")).message, "node.err.unreachable");
+    assert.equal(classifyFetchError(new Error("SSLHandshakeException: Trust anchor for certification path not found")).message, "node.err.tls");
+    assert.equal(classifyFetchError(new Error("CertPathValidatorException: certificate")).message, "node.err.tls");
+    assert.equal(classifyFetchError(new Error("failed to connect to /192.168.1.20:8332")).message, "node.err.unreachable");
+    assert.equal(classifyFetchError(new Error("Failed to fetch")).message, "node.err.blocked");
   });
 
   it("splits a cookie user:pass pair", () => {

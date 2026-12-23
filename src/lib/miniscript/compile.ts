@@ -164,13 +164,21 @@ export function formatKeyExpr(k: KeyEntry): string {
  */
 const TAPROOT_NUMS = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
 
+/** Taproot script trees are binary: each `{left,right}` pair has exactly two branches. */
+export function nestTapScriptTree(leaves: string[]): string {
+  const parts = leaves.map((s) => s.trim()).filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? "";
+  const last = parts[parts.length - 1]!;
+  return `{${nestTapScriptTree(parts.slice(0, -1))},${last}}`;
+}
+
 export function wrapDescriptor(inner: string, kind: "segwit" | "taproot" = "segwit", leaves?: string[]): string {
   const bare = inner.match(/^(?:pkh|pk)\(([^()]+)\)$/);
   if (bare) return kind === "taproot" ? `tr(${bare[1]})` : `wpkh(${bare[1]})`;
   if (kind !== "taproot") return `wsh(${inner})`;
   const parts = (leaves && leaves.length ? leaves : [inner]).filter(Boolean);
   if (parts.length === 1) return `tr(${TAPROOT_NUMS},${parts[0]})`;
-  return `tr(${TAPROOT_NUMS},{${parts.join(",")}})`;
+  return `tr(${TAPROOT_NUMS},${nestTapScriptTree(parts)})`;
 }
 
 export function compileDescriptor(

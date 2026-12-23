@@ -8,6 +8,8 @@ import {
   bsmsRecord,
   descriptorOrderVariants,
   expandAliasKeys,
+  nestTapScriptTree,
+  wrapDescriptor,
 } from "./compile.ts";
 import { explainPolicy } from "./explain.ts";
 import { decodeLibrary, encodeLibrary, peekChecksum, policyIsDirty, policySig, type SavedPolicy } from "../policy-library.ts";
@@ -1609,6 +1611,7 @@ describe("imported policy mode", () => {
   it("accepts tr() and still rejects musig and private material", () => {
     assert.equal(assertImportableText("tr(A)"), null);
     assert.equal(parseAny("tr(A)").wrapper, "tr");
+    assert.equal(parseAny("tr(A)").node.kind, "pk");
     assert.equal(assertImportableText("wsh(musig(A,B))"), "import.err.taproot");
     assert.throws(() => parseAny("musig(A,B)"), /import.err.taproot/);
     assert.throws(() => parseAny("wsh(pk(A))#zzzzzzzz"), /import.err.checksum/);
@@ -1630,6 +1633,125 @@ describe("imported policy mode", () => {
     assert.ok(out && "ok" in out && out.ok);
     assert.equal(out.descriptor, original);
     assert.match(out.miniscript, /after\(800000\)/);
+  });
+});
+
+describe("taproot script trees and export", () => {
+  const tapXpub = (n: number) =>
+    BIP32.fromSeed(new Uint8Array(64).fill(n)).derivePath("m/86'/0'/0'").neutered().toBase58();
+  const keys = [
+    { ...emptyKey("A"), xpub: tapXpub(1), fingerprint: "deadbeef", derivation: "86'/0'/0'" },
+    { ...emptyKey("B"), xpub: tapXpub(2), fingerprint: "cafebabe", derivation: "86'/0'/0'" },
+    { ...emptyKey("C"), xpub: tapXpub(3), fingerprint: "baddcafe", derivation: "86'/0'/0'" },
+  ];
+
+  it("nests taproot leaves two at a time", () => {
+    assert.equal(nestTapScriptTree(["a"]), "a");
+    assert.equal(nestTapScriptTree(["a", "b"]), "{a,b}");
+    assert.equal(nestTapScriptTree(["a", "b", "c"]), "{{a,b},c}");
+    assert.equal(nestTapScriptTree(["a", "b", "c", "d"]), "{{{a,b},c},d}");
+    assert.equal(wrapDescriptor("x", "taproot", ["leaf1", "leaf2", "leaf3"]), `tr(50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0,{{leaf1,leaf2},leaf3})`);
+    assert.equal(wrapDescriptor("multi(2,A,B,C)"), "wsh(multi(2,A,B,C))");
+  });
+
+  it("builds a three-stage taproot descriptor that derives and round-trips", () => {
+    const { root } = compileStages(
+      [
+        { id: "s0", delay: 0, k: 2, keys: ["A", "B"], hash: true, andv: true },
+        { id: "s1", delay: 52596, k: 2, keys: ["B", "C"], hash: true, andv: true },
+        { id: "s2", delay: 65534, k: 2, keys: ["A", "C"], hash: true, andv: true },
+      ],
+      true,
+      "late",
+    );
+    const compiled = compileDescriptor(root, keys, true, "taproot");
+    assert.equal(compiled.ok, true);
+    assert.match(compiled.miniscript, /pkh\(/);
+    assert.match(compiled.descriptor, /^tr\(/);
+    assert.equal((compiled.descriptor.match(/\{/g) ?? []).length >= 2, true);
+    assert.equal(/tr\([^,]+,\{[^}]+,[^}]+,[^}]+\}\)/.test(compiled.descriptor), false);
+    const receive = compiled.descriptor.replaceAll("/<0;1>/*", "/0/*").replaceAll("/<2;3>/*", "/2/*");
+    assert.match(deriveAddressesLocal(receive, 0, 0)[0] ?? "", /^bc1p/);
+    const parsed = parseAny(compiled.descriptor);
+    assert.equal(parsed.wrapper, "tr");
+    assert.notEqual(parsed.node.kind, "unknown");
+    const extracted = extractKeysFromTree(parsed.node, flattenKeysForLookup(keys));
+    assert.equal(extracted.keys.filter((k) => k.xpub).length >= 3, true);
+    const stages = inferStages(parsed.node);
+    const classified = classifyImportedPolicy({
+      root: parsed.node,
+      stages,
+      keys: extracted.keys,
+      source: compiled.descriptor,
+      reuseKeys: true,
+    });
+    assert.equal(classified.mode, "stages");
+    assert.equal(classified.originalDescriptor, "");
+    const rebuilt = compileDescriptor(
+      compileStages(classified.stages, classified.reuseKeys, classified.nesting).root,
+      extracted.keys,
+      classified.reuseKeys,
+      "taproot",
+    );
+    assert.equal(descriptorsEquivalent(compiled.descriptor, rebuilt.descriptor), true);
+
+    const json = formatScriptwerkJson({
+      name: "Tap",
+      miniscript: compiled.miniscript,
+      descriptor: compiled.descriptor,
+      keys,
+      reuseKeys: true,
+      network: "mainnet",
+      policyMode: "stages",
+    });
+    const bundle = parseScriptwerkBundle(json);
+    assert.ok(bundle);
+    assert.equal(bundle!.keys.length, 3);
+    assert.equal(bundle!.keys.every((k) => k.xpub), true);
+    const again = parseAny(bundle!.descriptor);
+    const restored = extractKeysFromTree(again.node, flattenKeysForLookup(bundle!.keys));
+    assert.equal(restored.keys.some((k) => k.xpub === keys[0]!.xpub), true);
+    const keyFile = formatKeyList(keys);
+    assert.match(keyFile, /^A /m);
+    assert.match(keyFile, /^B /m);
+    assert.match(keyFile, /^C /m);
+  });
+
+  it("compiles the reported three-leaf miniscript into a nested tr() tree", () => {
+    const ms =
+      "or_i(and_v(v:or_d(pkh(A1),pkh(C1)),older(65534)),or_i(and_v(v:or_d(pkh(B1),pkh(C)),older(52596)),and_v(v:pkh(A),pkh(B))))";
+    const compiled = compileDescriptor(parseAny(ms).node, keys, false, "taproot");
+    assert.equal(compiled.ok, true);
+    assert.match(compiled.descriptor, /\{\{.*,.*\},.*\}/);
+    const parsed = parseAny(compiled.descriptor);
+    assert.equal(parsed.wrapper, "tr");
+    assert.equal(inferStages(parsed.node).length, 3);
+  });
+
+  it("keeps a two-leaf taproot tree and a key-path tr(KEY) intact", () => {
+    const two = compileDescriptor(
+      compileStages(
+        [
+          { id: "s0", delay: 0, k: 1, keys: ["A"], hash: true },
+          { id: "s1", delay: 144, k: 1, keys: ["B"], hash: true },
+        ],
+        false,
+      ).root,
+      keys,
+      false,
+      "taproot",
+    );
+    assert.match(two.descriptor, /^tr\([^,]+,\{.+\}\)/);
+    assert.equal(parseAny(two.descriptor).wrapper, "tr");
+    const single = compileDescriptor(parseAny("pkh(A)").node, keys, false, "taproot");
+    assert.match(single.descriptor, /^tr\(/);
+    assert.equal(parseAny(single.descriptor).node.kind, "pk");
+    const segwit = compileDescriptor(
+      compileStages([{ id: "s0", delay: 0, k: 2, keys: ["A", "B", "C"] }], false).root,
+      keys,
+      false,
+    );
+    assert.match(segwit.descriptor, /^wsh\(/);
   });
 });
 

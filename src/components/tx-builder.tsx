@@ -1750,7 +1750,7 @@ async function sign(
   try {
     const studio = useStudio.getState();
     if (!studio.root) throw new Error("tx.needPolicy");
-    const compiled = compileBip388(studio.root, studio.keys, studio.policyName || "Scriptwerk", studio.reuseKeys);
+    const compiled = compileBip388(studio.root, studio.keys, studio.policyName || "Scriptwerk", studio.reuseKeys, studio.outputKind);
     if (!compiled.ok) throw new Error(compiled.error);
     const hw = useHardware.getState();
     if (!hw.session || hw.demo || hw.kind !== kind) await hw.connect(kind, false);

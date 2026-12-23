@@ -67,11 +67,12 @@ export function parseAny(input: string): ParseResult {
     wrapper = "sh_wsh";
     inner = inner.slice(7, -2);
   } else if (/^tr\(/i.test(inner) && inner.endsWith(")")) {
+    const rawInner = inner.slice(3, -1);
     return {
-      node: { id: uid(), kind: "unknown", name: "tr", raw: inner },
+      node: parseTrNode(rawInner),
       wrapper: "tr",
       checksum,
-      rawInner: inner.slice(3, -1),
+      rawInner,
     };
   } else if (inner.startsWith("musig(")) {
     throw new Error("import.err.taproot");
@@ -203,6 +204,58 @@ function buildFromArgs(name: string, args: string[]): MsNode {
     default:
       return hole();
   }
+}
+
+function splitTopLevel(s: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBracket = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === "[") depthBracket++;
+    else if (ch === "]") depthBracket = Math.max(0, depthBracket - 1);
+    else if (ch === "(" && depthBracket === 0) depthParen++;
+    else if (ch === ")" && depthBracket === 0) depthParen = Math.max(0, depthParen - 1);
+    else if (ch === "{" && depthBracket === 0) depthBrace++;
+    else if (ch === "}" && depthBracket === 0) depthBrace = Math.max(0, depthBrace - 1);
+    else if (ch === sep && depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+      const piece = s.slice(start, i).trim();
+      if (piece) parts.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = s.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function flattenTapTree(expr: string): string[] {
+  const s = expr.trim();
+  if (s.startsWith("{") && s.endsWith("}")) {
+    return splitTopLevel(s.slice(1, -1), ",").flatMap(flattenTapTree);
+  }
+  return s ? [s] : [];
+}
+
+function combineOrI(nodes: MsNode[]): MsNode {
+  if (!nodes.length) throw new Error("tr() braucht einen Script-Baum.");
+  return nodes.reduce((left, right) => ({ id: uid(), kind: "or_i" as const, left, right }));
+}
+
+/** Key-path `tr(KEY)` becomes pk(KEY). Script trees become the leaves joined with or_i. */
+function parseTrNode(rawInner: string): MsNode {
+  const args = splitTopLevel(rawInner, ",");
+  if (args.length === 1) {
+    const key = args[0]!;
+    if (!key) throw new Error("tr braucht einen Key.");
+    return { id: uid(), kind: "pk", key };
+  }
+  if (args.length < 2) throw new Error("tr() braucht einen Script-Baum.");
+  const leaves = flattenTapTree(args.slice(1).join(","));
+  if (!leaves.length) throw new Error("tr() braucht einen Script-Baum.");
+  return combineOrI(leaves.map((leaf) => parseExpression(leaf, 0).node));
 }
 
 function skip(c: Cursor) {

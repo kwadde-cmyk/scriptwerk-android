@@ -446,27 +446,38 @@ function StageCard({
       {expert ? (
       <div className="mt-3" onClick={(e) => e.stopPropagation()}>
         <Label>{t("stages.pubkey")}</Label>
-        <p className="mt-0.5 text-2xs text-pretty text-fg-muted">{t("stages.pkHint")}</p>
+        <p className="mt-0.5 text-2xs text-pretty text-fg-muted">{t(taproot ? "stages.pkHintTaproot" : "stages.pkHint")}</p>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {taproot ? (
+            <button
+              type="button"
+              aria-pressed={false}
+              disabled
+              title={t("stages.pkHintTaproot")}
+              className="h-9 rounded-full border border-border px-3 font-mono text-xs text-fg-muted opacity-50"
+            >
+              pk
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-pressed={!stage.hash}
+              onClick={() => onChange({ ...stage, hash: false })}
+              className={
+                !stage.hash
+                  ? "h-9 rounded-full bg-primary px-3 font-mono text-xs text-primary-foreground"
+                  : "h-9 rounded-full border border-border px-3 font-mono text-xs text-fg-muted hover:bg-muted hover:text-fg"
+              }
+            >
+              pk
+            </button>
+          )}
           <button
             type="button"
-            aria-pressed={!stage.hash}
-            disabled={taproot}
-            onClick={() => onChange({ ...stage, hash: false })}
-            className={
-              !stage.hash
-                ? "h-9 rounded-full bg-primary px-3 font-mono text-xs text-primary-foreground"
-                : "h-9 rounded-full border border-border px-3 font-mono text-xs text-fg-muted hover:bg-muted hover:text-fg"
-            }
-          >
-            pk
-          </button>
-          <button
-            type="button"
-            aria-pressed={Boolean(stage.hash)}
+            aria-pressed={Boolean(stage.hash) || taproot}
             onClick={() => onChange({ ...stage, hash: true, sorted: false, andv: false })}
             className={
-              stage.hash
+              stage.hash || taproot
                 ? "h-9 rounded-full bg-primary px-3 font-mono text-xs text-primary-foreground"
                 : "h-9 rounded-full border border-border px-3 font-mono text-xs text-fg-muted hover:bg-muted hover:text-fg"
             }

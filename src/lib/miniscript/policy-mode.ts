@@ -80,8 +80,29 @@ export function miniscriptInner(desc: string): string {
   const wpkh = body.match(/^wpkh\((.*)\)\s*$/i);
   if (wpkh) return `pk(${wpkh[1]})`;
   const tr = body.match(/^tr\((.*)\)\s*$/i);
-  if (tr) return tr[1]!;
+  if (tr) {
+    const inner = tr[1]!;
+    const comma = topLevelComma(inner);
+    return comma >= 0 ? inner.slice(comma + 1) : inner;
+  }
   return body;
+}
+
+function topLevelComma(s: string): number {
+  let depthParen = 0;
+  let depthBrace = 0;
+  let depthBracket = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === "[") depthBracket++;
+    else if (ch === "]") depthBracket = Math.max(0, depthBracket - 1);
+    else if (ch === "(" && depthBracket === 0) depthParen++;
+    else if (ch === ")" && depthBracket === 0) depthParen = Math.max(0, depthParen - 1);
+    else if (ch === "{" && depthBracket === 0) depthBrace++;
+    else if (ch === "}" && depthBracket === 0) depthBrace = Math.max(0, depthBrace - 1);
+    else if (ch === "," && depthParen === 0 && depthBrace === 0 && depthBracket === 0) return i;
+  }
+  return -1;
 }
 
 export function frozenCompile(original: string): ReturnType<typeof compileDescriptor> {
@@ -146,8 +167,14 @@ export function classifyImportedPolicy(opts: {
     };
   }
 
+  const outputKind = isTaprootDescriptor(opts.source) ? "taproot" : "segwit";
   for (const reuse of [preferReuse, !preferReuse]) {
-    const rebuilt = compileDescriptor(compileStages(opts.stages, reuse, nesting).root, opts.keys, reuse);
+    const rebuilt = compileDescriptor(
+      compileStages(opts.stages, reuse, nesting).root,
+      opts.keys,
+      reuse,
+      outputKind,
+    );
     if (rebuilt.ok && descriptorsEquivalent(originalDescriptor, rebuilt.descriptor)) {
       return {
         mode: "stages",
