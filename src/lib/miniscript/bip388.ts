@@ -1,6 +1,7 @@
 import type { MsNode } from "./ast.ts";
 import { collectKeys, hasHoles } from "./ast.ts";
-import { compileMiniscript, expandAliasKeys, rewriteSortedMultiForCore, wrapDescriptor } from "./compile.ts";
+import { compileMiniscript, expandAliasKeys, forcePkh, rewriteSortedMultiForCore, wrapDescriptor } from "./compile.ts";
+import { splitDisjuncts } from "./stages.ts";
 import {
   emptyKey,
   extractKeysFromTree,
@@ -150,15 +151,23 @@ export function compileBip388(
     tokenIndex.set(token, seen.get(id)!);
   }
 
-  let inner = compileMiniscript(node);
   const sortedTokens = [...tokenIndex.keys()].sort((a, b) => b.length - a.length);
-  for (const token of sortedTokens) {
-    const i = tokenIndex.get(token)!;
-    const entry = byName.get(token);
-    const path = distinctChildPath(entry, byName.get(baseName(token)), token, reuse);
-    const re = new RegExp(`(?<![A-Za-z0-9_@])${escapeRe(token)}(?![A-Za-z0-9_])`, "g");
-    inner = inner.replace(re, `@${i}${path}`);
-  }
+  const place = (text: string) => {
+    let out = text;
+    for (const token of sortedTokens) {
+      const i = tokenIndex.get(token)!;
+      const entry = byName.get(token);
+      const path = distinctChildPath(entry, byName.get(baseName(token)), token, reuse);
+      const re = new RegExp(`(?<![A-Za-z0-9_@])${escapeRe(token)}(?![A-Za-z0-9_])`, "g");
+      out = out.replace(re, `@${i}${path}`);
+    }
+    return out;
+  };
+  const tree = outputKind === "taproot" ? forcePkh(node) : node;
+  let inner = place(compileMiniscript(tree));
+  const leaves = outputKind === "taproot"
+    ? splitDisjuncts(tree).map((n) => place(compileMiniscript(n)))
+    : undefined;
 
   const policyKeys: Bip388Key[] = unique.map((k, index) => ({
     index,
@@ -184,7 +193,7 @@ export function compileBip388(
     ok: true,
     policy: {
       name: policyName,
-      template: wrapDescriptor(inner, outputKind),
+      template: wrapDescriptor(inner, outputKind, leaves),
       keys: policyKeys,
     },
     warnings,
@@ -249,7 +258,8 @@ export function isDefaultKeyPath(template: string): boolean {
 
 export function toLedgerTemplate(template: string): string {
   const raw = template.replace(/#[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{8}$/i, "").trim();
-  if (/^(wpkh|tr)\(/i.test(raw.replace(/\s+/g, ""))) return raw.replace(/\s+/g, "");
+  const compact = raw.replace(/\s+/g, "");
+  if (/^(wpkh|tr)\(/i.test(compact)) return compact.replace(/\/<0;1>\/\*/g, "/**").replace(/\/<1;0>\/\*/g, "/**");
   const rewritten = rewriteSortedMultiForCore(raw);
   const wrap = rewritten.match(/^wsh\((.*)\)\s*$/is);
   let inner = wrap ? wrap[1]! : rewritten;
@@ -306,7 +316,7 @@ export function ledgerPolicyReady(policy: Bip388Policy): { ok: true; policy: Bip
     return { ok: true, policy: prepared };
   }
   // tr(KEY,TREE) is a normal BIP388 policy. Ledger Bitcoin app >= 2.2.0, BitBox02 firmware >= 9.21.0.
-  if (!prepared.template.startsWith("wsh(")) {
+  if (!prepared.template.startsWith("wsh(") && !prepared.template.startsWith("tr(")) {
     return { ok: false, error: "hw.err.template" };
   }
   return { ok: true, policy: prepared };

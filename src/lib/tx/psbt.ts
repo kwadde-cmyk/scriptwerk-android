@@ -61,7 +61,18 @@ export function btcToSats(btc: number): number {
 }
 
 /** Virtual bytes for a segwit spend. `scriptBytes` is the full witness script, not just the branch being spent. */
-export function estimateVbytes(opts: { inputs: number; outputs: string[]; sigs: number; keys: number; scriptBytes?: number; taproot?: boolean }): number {
+export function estimateVbytes(opts: { inputs: number; outputs: string[]; sigs: number; keys: number; scriptBytes?: number; taproot?: boolean; taprootTree?: boolean }): number {
+  if (opts.taprootTree) {
+    const inputs = Math.max(0, Math.floor(opts.inputs));
+    let outputs = 0;
+    for (const address of opts.outputs) outputs += outputVbytes(address);
+    const script = opts.scriptBytes && opts.scriptBytes > 0 ? Math.floor(opts.scriptBytes) : 35;
+    const control = 33 + 32;
+    const witness = 1 + 65 + 1 + script + 1 + control;
+    const nonWitness = 4 + 1 + inputs * 41 + 1 + outputs + 4;
+    const weight = nonWitness * 4 + 2 + inputs * witness;
+    return Math.max(1, Math.ceil(weight / 4));
+  }
   if (opts.taproot) {
     const inputs = Math.max(0, Math.floor(opts.inputs));
     let outputs = 0;
@@ -241,11 +252,14 @@ export function addressFromScan(text: string): string {
 
 export type KeyDerivation = { pubkey: string; fingerprint: string; path: string };
 
+export type TapLeaf = { script: string; controlBlock: string; version: number };
+
 export type ScriptSpot = {
   address: string;
   witnessScript: string;
   derivations: KeyDerivation[];
   tapInternal?: string;
+  tapLeaves?: TapLeaf[];
 };
 
 export function buildPsbt(plan: SpendPlan, meta?: { inputs?: ScriptSpot[]; outputs?: (ScriptSpot | null)[] }): string {
@@ -264,6 +278,18 @@ export function buildPsbt(plan: SpendPlan, meta?: { inputs?: ScriptSpot[]; outpu
       const internal = hexToBytes(spot.tapInternal);
       if (internal.length === 32) entries.push({ key: Uint8Array.of(0x17), value: internal });
       for (const deriv of spot?.derivations ?? []) entries.push(tapDerivationEntry(deriv));
+      for (const leaf of spot.tapLeaves ?? []) {
+        const control = hexToBytes(leaf.controlBlock);
+        const script = hexToBytes(leaf.script);
+        if (control.length < 33 || !script.length) continue;
+        const key = new Uint8Array(1 + control.length);
+        key[0] = 0x14;
+        key.set(control, 1);
+        const value = new Uint8Array(script.length + 1);
+        value.set(script, 0);
+        value[script.length] = leaf.version & 0xff;
+        entries.push({ key, value });
+      }
     } else {
       if (spot?.witnessScript) entries.push({ key: Uint8Array.of(0x05), value: hexToBytes(spot.witnessScript) });
       for (const deriv of spot?.derivations ?? []) entries.push(derivationEntry(0x06, deriv));

@@ -206,6 +206,7 @@ function SendPane({
   const gross = entered.reduce((s, r) => s + rowSats(r), 0);
   const inputSats = selected.reduce((s, c) => s + btcToSats(c.amount), 0);
   const taproot = Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor));
+  const taprootTree = Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor));
   const vbytes = estimateVbytes({
     inputs: Math.max(1, selected.length),
     outputs: [...entered.map((r) => r.address), ...(changeValue ? [changeValue] : [""])],
@@ -213,6 +214,7 @@ function SendPane({
     keys: size.keys,
     scriptBytes,
     taproot,
+    taprootTree,
   });
   const feeSats = resolveFee(feeSource, rate, feeAbs, vbytes);
   const lockBlocks = maxBlocksLeft(selected, tip, stages, reuse, root, pathIndex);
@@ -541,7 +543,7 @@ export function RecoveryTab() {
         if (!bundle.dest) throw new Error("tx.err.fresh");
         if (bundle.members.some((m) => bundle.dest === m.coin.address)) throw new Error("tx.err.reuse");
         const size = spendSize(stages, reuse, bundle.pathIndex);
-        const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) });
+        const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)), taprootTree: Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor)) });
         const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
         const total = bundle.members.reduce((sum, m) => sum + btcToSats(m.coin.amount), 0);
         const locks = pathLock(stages, bundle.pathIndex);
@@ -652,7 +654,7 @@ export function RecoveryTab() {
   for (const bundle of bundles) {
     if (!readyIds.has(bundle.id)) continue;
     const size = spendSize(stages, reuse, bundle.pathIndex);
-    const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) });
+    const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)), taprootTree: Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor)) });
     const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
     const total = bundle.members.reduce((sum, m) => sum + btcToSats(m.coin.amount), 0);
     readyOut += Math.max(0, total - feeSats);
@@ -763,7 +765,7 @@ export function RecoveryTab() {
       </section>
       <FeePair
         id="tx-rec-fee"
-        vbytes={sample ? estimateVbytes({ inputs: sample.members.length, outputs: [sample.dest || ""], sigs: sampleSize.sigs, keys: sampleSize.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) }) : 0}
+        vbytes={sample ? estimateVbytes({ inputs: sample.members.length, outputs: [sample.dest || ""], sigs: sampleSize.sigs, keys: sampleSize.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)), taprootTree: Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor)) }) : 0}
         rate={rate}
         abs={feeAbs}
         source={feeSource}
@@ -776,7 +778,7 @@ export function RecoveryTab() {
         {bundles.map((bundle) => {
           const psbt = built.find((b) => b.id === bundle.id)?.psbt ?? "";
           const size = spendSize(stages, reuse, bundle.pathIndex);
-          const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)) });
+          const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest || ""], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)), taprootTree: Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor)) });
           const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
           const total = bundle.members.reduce((sum, m) => sum + btcToSats(m.coin.amount), 0);
           const outSats = Math.max(0, total - feeSats);
@@ -1616,7 +1618,8 @@ async function walletMeta(descriptor: string, list: WatchAddr[], inputs: string[
   spots.forEach((spot, i) => {
     const item = expanded[i];
     const expected = list.find((a) => (a.kind === "change" ? 1 : 0) === spot.change && a.index === spot.index);
-    if ((!item?.witnessScript && !isWpkhDescriptor(descriptor) && !isTrKeyPath(descriptor)) || !item?.derivations?.length || item.address !== expected?.address) throw new Error("tx.err.script");
+    const hasSpend = Boolean(item?.witnessScript || item?.tapInternal || isWpkhDescriptor(descriptor) || isTrKeyPath(descriptor));
+    if (!hasSpend || !item?.derivations?.length || item.address !== expected?.address) throw new Error("tx.err.script");
     by.set(`${spot.change}:${spot.index}`, item);
   });
   const resolved = ids.map((id) => (id ? by.get(id) ?? null : null));

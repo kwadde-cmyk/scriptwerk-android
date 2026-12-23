@@ -7,7 +7,7 @@ import { deriveAddressesLocal } from "../bitcoind/derive-local.ts";
 import { compileStages, aliasReuseKeys, splitDisjuncts, stageKeyOrderVariants, type Nesting, type Stage } from "./stages.ts";
 
 
-function forcePkh(node: MsNode): MsNode {
+export function forcePkh(node: MsNode): MsNode {
   switch (node.kind) {
     case "pk":
       return { ...node, kind: "pkh" };
