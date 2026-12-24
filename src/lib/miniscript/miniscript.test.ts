@@ -50,7 +50,7 @@ import {
 } from "./keys.ts";
 import { visit } from "./ast.ts";
 import { parseAny } from "./parser.ts";
-import { BIP32 } from "@bitcoinerlab/descriptors";
+import { BIP32, Output, networks } from "@bitcoinerlab/descriptors";
 import { deriveAddressesLocal } from "../bitcoind/derive-local.ts";
 import { compileStages, delayPresets, describeStageSlots, inferNesting, inferStages, liftIncompleteReason, nextStageDelay, permutations, slotsForAccount, sortedMultiAllowed, stageFormula, stageHighlightIds, stageIndicesForAccount } from "./stages.ts";
 import { confirmationsAt, coinHeightFromConfirms, evaluateSpendPaths, oldestCoinHeight, youngestCoinHeight } from "./spend-check.ts";
@@ -61,12 +61,15 @@ import {
   formatLedgerJson,
   formatPolicyText,
   formatScriptwerkJson,
+  ledgerPolicyReady,
   materializeWalletPolicy,
   parseScriptwerkBundle,
   parseWalletPolicy,
   toLedgerPolicy,
   walletPolicyToDescriptor,
 } from "./bip388.ts";
+import { isNumsXpub, numsXpub, TAPROOT_NUMS_HEX } from "./nums.ts";
+import { expandDescriptorSpots } from "../../../scripts/electrum-proxy.mjs";
 import {
   assertImportableText,
   classifyImportedPolicy,
@@ -910,7 +913,7 @@ describe("bip388", () => {
     ]);
     const out = compileBip388(root, [keyA, keyB]);
     assert.equal(out.ok, true);
-    assert.equal(out.policy.template, "wsh(or_i(and_v(v:pk(@0/<2;3>/**),older(144)),multi(2,@0/**,@1/**)))");
+    assert.equal(out.policy.template, "wsh(or_i(and_v(v:pk(@0/<2;3>/*),older(144)),multi(2,@0/**,@1/**)))");
     assert.equal(out.policy.keys.length, 2);
   });
 
@@ -936,7 +939,7 @@ describe("bip388", () => {
     const compiled = compileBip388(root, [keyA, keyB]);
     const ledger = toLedgerPolicy(compiled.policy);
     assert.equal(ledger.template.includes("sortedmulti"), false);
-    assert.match(ledger.template, /wsh\(or_i\(and_v\(v:pk\(@0\/<2;3>\/\*\*\),older\(144\)\),multi\(2,@0\/\*\*,@1\/\*\*\)\)\)/);
+    assert.match(ledger.template, /wsh\(or_i\(and_v\(v:pk\(@0\/<2;3>\/\*\),older\(144\)\),multi\(2,@0\/\*\*,@1\/\*\*\)\)\)/);
     assert.match(ledger.keys[0]!.origin, /^\[deadbeef\/48'\/0'\/0'\/2'\]xpub/);
   });
 
@@ -1650,7 +1653,11 @@ describe("taproot script trees and export", () => {
     assert.equal(nestTapScriptTree(["a", "b"]), "{a,b}");
     assert.equal(nestTapScriptTree(["a", "b", "c"]), "{{a,b},c}");
     assert.equal(nestTapScriptTree(["a", "b", "c", "d"]), "{{{a,b},c},d}");
-    assert.equal(wrapDescriptor("x", "taproot", ["leaf1", "leaf2", "leaf3"]), `tr(50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0,{{leaf1,leaf2},leaf3})`);
+    assert.equal(wrapDescriptor("x", "taproot", ["leaf1", "leaf2", "leaf3"]), `tr(${TAPROOT_NUMS_HEX},{{leaf1,leaf2},leaf3})`);
+    assert.equal(
+      wrapDescriptor("x", "taproot", ["leaf1", "leaf2"], `${numsXpub()}/<0;1>/*`),
+      `tr(${numsXpub()}/<0;1>/*,{leaf1,leaf2})`,
+    );
     assert.equal(wrapDescriptor("multi(2,A,B,C)"), "wsh(multi(2,A,B,C))");
   });
 
@@ -1668,6 +1675,8 @@ describe("taproot script trees and export", () => {
     assert.equal(compiled.ok, true);
     assert.match(compiled.miniscript, /pkh\(/);
     assert.match(compiled.descriptor, /^tr\(/);
+    assert.match(compiled.descriptor, new RegExp(`^tr\\(${numsXpub()}/<0;1>/\\*,`));
+    assert.equal(compiled.descriptor.includes(TAPROOT_NUMS_HEX), false);
     assert.equal((compiled.descriptor.match(/\{/g) ?? []).length >= 2, true);
     assert.equal(/tr\([^,]+,\{[^}]+,[^}]+,[^}]+\}\)/.test(compiled.descriptor), false);
     const receive = compiled.descriptor.replaceAll("/<0;1>/*", "/0/*").replaceAll("/<2;3>/*", "/2/*");
@@ -1752,6 +1761,127 @@ describe("taproot script trees and export", () => {
       false,
     );
     assert.match(segwit.descriptor, /^wsh\(/);
+  });
+});
+
+describe("taproot BIP-388 Ledger policy", () => {
+  const USER_MS =
+    "or_i(and_v(v:thresh(2,pkh(B1),a:pkh(C1),a:pkh(D1)),older(65534)),or_i(and_v(v:thresh(2,pkh(A1),a:pkh(D)),older(60000)),and_v(v:pkh(A),thresh(1,pkh(B),a:pkh(C)))))";
+  const fps = ["deadbeef", "cafebabe", "baddcafe", "aabbccdd"];
+  const mainKeys = ["A", "B", "C", "D"].map((name, i) => ({
+    ...emptyKey(name),
+    xpub: BIP32.fromSeed(new Uint8Array(64).fill(i + 1)).derivePath("m/86'/0'/0'").neutered().toBase58(),
+    fingerprint: fps[i]!,
+    derivation: "86'/0'/0'",
+  }));
+  const testKeys = ["A", "B", "C", "D"].map((name, i) => ({
+    ...emptyKey(name),
+    xpub: BIP32.fromSeed(new Uint8Array(64).fill(i + 1), networks.testnet)
+      .derivePath("m/86'/1'/0'")
+      .neutered()
+      .toBase58(),
+    fingerprint: fps[i]!,
+    derivation: "86'/1'/0'",
+  }));
+
+  function addrOf(descriptor: string, index: number, network = networks.bitcoin) {
+    const body = descriptor.replace(/#[a-z0-9]+$/i, "");
+    return new Output({ descriptor: body, index, checksumRequired: false, network }).getAddress();
+  }
+
+  it("compiles the reported 3-leaf script to a BIP-388 tr(@0/**, TREE) policy", () => {
+    const node = parseAny(USER_MS).node;
+    const compiled = compileDescriptor(node, mainKeys, true, "taproot");
+    const policy = compileBip388(node, mainKeys, "Vault", true, "taproot");
+    const ledger = toLedgerPolicy(policy.policy);
+    assert.equal(policy.ok, true);
+    assert.equal(ledgerPolicyReady(policy.policy).ok, true);
+    assert.match(ledger.template, /^tr\(@0\/\*\*,\{\{/);
+    assert.equal(ledger.template.includes(TAPROOT_NUMS_HEX), false);
+    assert.equal(ledger.template.includes("/<2;3>/**"), false);
+    assert.match(ledger.template, /@1\/<2;3>\/\*/);
+    assert.equal(ledger.keys[0]?.name, "NUMS");
+    assert.equal(ledger.keys[0]?.xpub, numsXpub());
+    assert.equal(isNumsXpub(ledger.keys[0]!.xpub), true);
+    assert.equal(ledger.keys.length, 5);
+    assert.match(compiled.descriptor, new RegExp(`^tr\\(${numsXpub()}/<0;1>/\\*,`));
+    const fromPolicy = walletPolicyToDescriptor(ledger);
+    assert.equal(fromPolicy.includes("/<2;3>/*"), true);
+    assert.equal(fromPolicy.includes("/<2;3>/**"), false);
+  });
+
+  it("keeps descriptor, policy, receive/change addresses, and PSBT internals identical", async () => {
+    const node = parseAny(USER_MS).node;
+    const compiled = compileDescriptor(node, mainKeys, true, "taproot");
+    const ledger = toLedgerPolicy(compileBip388(node, mainKeys, "Vault", true, "taproot").policy);
+    const fromPolicy = walletPolicyToDescriptor(ledger);
+    for (const change of [0, 1] as const) {
+      const desc = descriptorForBranch(compiled.descriptor, change);
+      const pol = descriptorForBranch(fromPolicy, change);
+      assert.equal(addrOf(desc, 0), addrOf(pol, 0));
+      assert.equal(addrOf(desc, 1), addrOf(pol, 1));
+      assert.match(addrOf(desc, 0), /^bc1p/);
+    }
+    const expanded = await expandDescriptorSpots(compiled.descriptor, [
+      { change: 0, index: 0 },
+      { change: 1, index: 0 },
+    ]);
+    const items = JSON.parse(expanded.body).result.items;
+    assert.equal(items[0].address, addrOf(descriptorForBranch(compiled.descriptor, 0), 0));
+    assert.equal(items[1].address, addrOf(descriptorForBranch(compiled.descriptor, 1), 0));
+    assert.equal(items[0].tapInternal.length, 64);
+    assert.notEqual(items[0].tapInternal, TAPROOT_NUMS_HEX);
+    assert.notEqual(items[0].tapInternal, items[1].tapInternal);
+    assert.equal(items[0].tapLeaves.length, 3);
+    assert.equal(items[0].derivations.length >= 4, true);
+    assert.equal(items[0].derivations.every((d: { fingerprint: string }) => d.fingerprint !== "00000000"), true);
+    const recvInternal = new Output({
+      descriptor: descriptorForBranch(compiled.descriptor, 0).replace(/#[a-z0-9]+$/i, ""),
+      index: 0,
+      checksumRequired: false,
+    }).getPayment().internalPubkey;
+    assert.equal(items[0].tapInternal, Buffer.from(recvInternal).toString("hex"));
+  });
+
+  it("round-trips Ledger JSON, BitBox JSON, and policy text back to the same address", () => {
+    const node = parseAny(USER_MS).node;
+    const compiled = compileDescriptor(node, mainKeys, true, "taproot");
+    const policy = compileBip388(node, mainKeys, "Vault", true, "taproot").policy;
+    const receive = addrOf(descriptorForBranch(compiled.descriptor, 0), 0);
+    for (const blob of [formatLedgerJson(policy), formatBitboxJson(policy), formatPolicyText(policy)]) {
+      const parsed = parseWalletPolicy(blob);
+      assert.ok(parsed, blob.slice(0, 40));
+      assert.match(parsed!.template, /^tr\(@0\/\*\*,/);
+      const restored = materializeWalletPolicy(parsed!, mainKeys);
+      const rebuilt = compileDescriptor(restored.node, restored.keys, true, "taproot");
+      assert.equal(descriptorsEquivalent(compiled.descriptor, rebuilt.descriptor), true);
+      assert.equal(addrOf(descriptorForBranch(rebuilt.descriptor, 0), 0), receive);
+    }
+  });
+
+  it("uses a tpub NUMS key and tb1p addresses on testnet", () => {
+    const node = parseAny(USER_MS).node;
+    const compiled = compileDescriptor(node, testKeys, true, "taproot");
+    const ledger = toLedgerPolicy(compileBip388(node, testKeys, "Vault", true, "taproot").policy);
+    assert.equal(ledger.keys[0]?.xpub, numsXpub(true));
+    assert.match(ledger.keys[0]!.xpub, /^tpub/);
+    assert.match(compiled.descriptor, new RegExp(`^tr\\(${numsXpub(true)}/<0;1>/\\*,`));
+    const fromPolicy = walletPolicyToDescriptor(ledger);
+    const descAddr = addrOf(descriptorForBranch(compiled.descriptor, 0), 0, networks.testnet);
+    const polAddr = addrOf(descriptorForBranch(fromPolicy, 0), 0, networks.testnet);
+    assert.equal(descAddr, polAddr);
+    assert.match(descAddr, /^tb1p/);
+  });
+
+  it("leaves key-path tr(KEY) and SegWit wsh/wpkh unchanged", () => {
+    const keyPath = compileBip388(parseAny("pkh(A)").node, mainKeys, "S", false, "taproot");
+    assert.equal(keyPath.policy.template, "tr(@0/**)");
+    assert.equal(keyPath.policy.keys.length, 1);
+    assert.equal(keyPath.policy.keys[0]?.name, "A");
+    const wpkh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 1, keys: ["A"] }]).root, mainKeys);
+    assert.equal(wpkh.policy.template, "wpkh(@0/**)");
+    const wsh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 2, keys: ["A", "B"] }]).root, mainKeys);
+    assert.equal(wsh.policy.template, "wsh(multi(2,@0/**,@1/**))");
   });
 });
 

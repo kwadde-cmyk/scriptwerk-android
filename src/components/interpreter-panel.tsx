@@ -123,7 +123,7 @@ export const InterpreterPanel = memo(function InterpreterPanel({ toolbarStart }:
             ) : null}
             <OrderVariants />
             <ScriptPeek title="Miniscript" value={ms} />
-            <ScriptPeek title="Descriptor (wsh)" value={descriptorText} />
+            <ScriptPeek title="Descriptor" value={descriptorText} />
             <ScriptPeek title="BSMS" value={compiled?.ok ? bsmsRecord(compiled.descriptor) : ""} />
             <NodeCheckCard />
           </div>

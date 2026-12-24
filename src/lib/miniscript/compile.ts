@@ -5,6 +5,7 @@ import { collectKeys, hasHoles } from "./ast.ts";
 import { descsumCreate, CHILD_PATH_FORMS, rewriteDescriptorChildPath, stripChecksum } from "./checksum.ts";
 import { deriveAddressesLocal } from "../bitcoind/derive-local.ts";
 import { compileStages, aliasReuseKeys, splitDisjuncts, stageKeyOrderVariants, type Nesting, type Stage } from "./stages.ts";
+import { TAPROOT_NUMS_HEX, taprootNumsDescriptorKeyFor } from "./nums.ts";
 
 
 export function forcePkh(node: MsNode): MsNode {
@@ -159,10 +160,11 @@ export function formatKeyExpr(k: KeyEntry): string {
 }
 
 /**
- * A lone pk() or pkh() is native SegWit singlesig. Every other policy stays wsh().
+ * A lone pk() or pkh() is native SegWit (`wpkh`) or Taproot key-path (`tr(KEY)`).
+ * Every other SegWit policy stays `wsh()`. Taproot script trees use `tr(NUMS, TREE)`.
  * An imported wsh(pk(…)) is a different address and is not rewritten.
  */
-const TAPROOT_NUMS = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+export { TAPROOT_NUMS_HEX as TAPROOT_NUMS };
 
 /** Taproot script trees are binary: each `{left,right}` pair has exactly two branches. */
 export function nestTapScriptTree(leaves: string[]): string {
@@ -172,13 +174,19 @@ export function nestTapScriptTree(leaves: string[]): string {
   return `{${nestTapScriptTree(parts.slice(0, -1))},${last}}`;
 }
 
-export function wrapDescriptor(inner: string, kind: "segwit" | "taproot" = "segwit", leaves?: string[]): string {
+export function wrapDescriptor(
+  inner: string,
+  kind: "segwit" | "taproot" = "segwit",
+  leaves?: string[],
+  internalKey?: string,
+): string {
   const bare = inner.match(/^(?:pkh|pk)\(([^()]+)\)$/);
   if (bare) return kind === "taproot" ? `tr(${bare[1]})` : `wpkh(${bare[1]})`;
   if (kind !== "taproot") return `wsh(${inner})`;
+  const nums = (internalKey || TAPROOT_NUMS_HEX).trim();
   const parts = (leaves && leaves.length ? leaves : [inner]).filter(Boolean);
-  if (parts.length === 1) return `tr(${TAPROOT_NUMS},${parts[0]})`;
-  return `tr(${TAPROOT_NUMS},${nestTapScriptTree(parts)})`;
+  if (parts.length === 1) return `tr(${nums},${parts[0]})`;
+  return `tr(${nums},${nestTapScriptTree(parts)})`;
 }
 
 export function compileDescriptor(
@@ -198,11 +206,13 @@ export function compileDescriptor(
   const base = reuse ? aliasReuseKeys(node) : node;
   const tree = outputKind === "taproot" ? forcePkh(base) : base;
   const miniscript = compileMiniscript(tree);
-  const inner = rewriteSortedMultiForCore(substituteKeys(miniscript, expandAliasKeys(tree, keys, reuse)), tree);
+  const expanded = expandAliasKeys(tree, keys, reuse);
+  const inner = rewriteSortedMultiForCore(substituteKeys(miniscript, expanded), tree);
   const leaves = outputKind === "taproot"
     ? splitDisjuncts(tree).map((n) => rewriteSortedMultiForCore(substituteKeys(compileMiniscript(n), expandAliasKeys(n, keys, reuse)), n))
     : undefined;
-  const descriptor = descsumCreate(wrapDescriptor(inner, outputKind, leaves));
+  const internalKey = outputKind === "taproot" ? taprootNumsDescriptorKeyFor(expanded) : undefined;
+  const descriptor = descsumCreate(wrapDescriptor(inner, outputKind, leaves, internalKey));
   return { ok: true, miniscript, descriptor };
 }
 

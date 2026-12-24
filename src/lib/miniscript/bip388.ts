@@ -1,7 +1,8 @@
 import type { MsNode } from "./ast.ts";
 import { collectKeys, hasHoles } from "./ast.ts";
-import { compileMiniscript, expandAliasKeys, forcePkh, rewriteSortedMultiForCore, wrapDescriptor } from "./compile.ts";
-import { splitDisjuncts } from "./stages.ts";
+import { compileMiniscript, expandAliasKeys, forcePkh, nestTapScriptTree, rewriteSortedMultiForCore, wrapDescriptor } from "./compile.ts";
+import { keysAreTestnet, numsXpub } from "./nums.ts";
+import { aliasReuseKeys, splitDisjuncts } from "./stages.ts";
 import {
   emptyKey,
   extractKeysFromTree,
@@ -41,7 +42,7 @@ export interface Bip388CompileResult {
   warnings: string[];
 }
 
-const PLACEHOLDER_RE = /@(\d+)(?:\/\*\*|\/<[^>]+>\/\*\*?|\/\d+\/\*\*?|\/\*)?/g;
+const PLACEHOLDER_RE = /@(\d+)(\/\*\*|\/<[^>]+>\/\*\*?|\/\d+\/\*\*?|\/\*)?/g;
 const XPUB_RE = /(?:xpub|tpub|ypub|zpub|vpub|Ypub|Zpub|Vpub)[1-9A-HJ-NP-Za-km-z]+/;
 
 export function formatKeyOrigin(k: KeyEntry): string {
@@ -88,7 +89,19 @@ function bip388KeyTail(k: KeyEntry | undefined, _token: string, reuse: boolean):
   const tail = (k?.childPath || "<0;1>/*").replace(/^\//, "");
   if (!reuse || !tail || tail === "<0;1>/*" || tail === "*" || tail === "**") return "/**";
   const body = tail.replace(/\/\*$/, "").replace(/\*$/, "");
-  return `/${body}/**`;
+  return `/${body}/*`;
+}
+
+/** BIP-388 KEY tails: `/**` ≡ `/<0;1>/*`, reused keys use `/<m;n>/*` (single `*`). */
+export function normalizeBip388Multipath(template: string): string {
+  return template
+    .replace(/\/<(?:0;1|1;0)>\/\*\*?/g, "/**")
+    .replace(/\/(<\d+;\d+>)\/\*\*/g, "/$1/*");
+}
+
+function descriptorPathFromPlaceholder(tail: string | undefined): string {
+  if (!tail || tail === "/**" || tail === "/*") return "/<0;1>/*";
+  return tail.replace(/\/\*\*$/, "/*");
 }
 
 function baseName(token: string): string {
@@ -134,9 +147,10 @@ export function compileBip388(
   }
 
   const normalized = keys.map(normalizeKeyEntry);
-  const expanded = expandAliasKeys(node, normalized, reuse);
+  const aliased = reuse ? aliasReuseKeys(node) : node;
+  const expanded = expandAliasKeys(aliased, normalized, reuse);
   const byName = new Map(expanded.map((k) => [k.name, k]));
-  const tokens = collectKeys(node);
+  const tokens = collectKeys(aliased);
   const unique: KeyEntry[] = [];
   const tokenIndex = new Map<string, number>();
   const seen = new Map<string, number>();
@@ -151,11 +165,15 @@ export function compileBip388(
     tokenIndex.set(token, seen.get(id)!);
   }
 
+  const tree = outputKind === "taproot" ? forcePkh(aliased) : aliased;
+  const taprootTree = outputKind === "taproot" && tree.kind !== "pk" && tree.kind !== "pkh";
+  const shift = taprootTree ? 1 : 0;
+
   const sortedTokens = [...tokenIndex.keys()].sort((a, b) => b.length - a.length);
   const place = (text: string) => {
     let out = text;
     for (const token of sortedTokens) {
-      const i = tokenIndex.get(token)!;
+      const i = tokenIndex.get(token)! + shift;
       const entry = byName.get(token);
       const path = distinctChildPath(entry, byName.get(baseName(token)), token, reuse);
       const re = new RegExp(`(?<![A-Za-z0-9_@])${escapeRe(token)}(?![A-Za-z0-9_])`, "g");
@@ -163,37 +181,55 @@ export function compileBip388(
     }
     return out;
   };
-  const tree = outputKind === "taproot" ? forcePkh(node) : node;
   let inner = place(compileMiniscript(tree));
   const leaves = outputKind === "taproot"
     ? splitDisjuncts(tree).map((n) => place(compileMiniscript(n)))
     : undefined;
 
-  const policyKeys: Bip388Key[] = unique.map((k, index) => ({
-    index,
-    name: k.name,
-    label: k.note.trim() || k.name,
-    fingerprint: formatFingerprint(k.fingerprint),
-    derivation: (k.derivation || "").replace(/^m\//, ""),
-    xpub: k.xpub.trim(),
-    origin: formatKeyOrigin(k),
-  }));
+  const nums = numsXpub(keysAreTestnet(normalized));
+  const policyKeys: Bip388Key[] = [];
+  if (taprootTree) {
+    policyKeys.push({
+      index: 0,
+      name: "NUMS",
+      label: "NUMS",
+      fingerprint: "",
+      derivation: "",
+      xpub: nums,
+      origin: nums,
+    });
+  }
+  unique.forEach((k, index) => {
+    policyKeys.push({
+      index: index + shift,
+      name: k.name,
+      label: k.note.trim() || k.name,
+      fingerprint: formatFingerprint(k.fingerprint),
+      derivation: (k.derivation || "").replace(/^m\//, ""),
+      xpub: k.xpub.trim(),
+      origin: formatKeyOrigin(k),
+    });
+  });
 
   const warnings: string[] = [];
-  const missingXpub = policyKeys.filter((k) => !k.xpub).map((k) => k.name);
+  const missingXpub = policyKeys.filter((k) => k.name !== "NUMS" && !k.xpub).map((k) => k.name);
   if (missingXpub.length) {
     warnings.push(`missingXpub:${missingXpub.join(",")}`);
   }
-  const missingFp = policyKeys.filter((k) => k.xpub && !k.fingerprint).map((k) => k.name);
+  const missingFp = policyKeys.filter((k) => k.name !== "NUMS" && k.xpub && !k.fingerprint).map((k) => k.name);
   if (missingFp.length) {
     warnings.push(`missingFp:${missingFp.join(",")}`);
   }
+
+  const template = taprootTree
+    ? `tr(@0/**,${leaves && leaves.length > 1 ? nestTapScriptTree(leaves) : (leaves?.[0] ?? inner)})`
+    : wrapDescriptor(inner, outputKind, leaves);
 
   return {
     ok: true,
     policy: {
       name: policyName,
-      template: wrapDescriptor(inner, outputKind, leaves),
+      template,
       keys: policyKeys,
     },
     warnings,
@@ -206,10 +242,11 @@ function escapeRe(s: string) {
 
 export function walletPolicyToDescriptor(policy: Bip388Policy): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-  return policy.template.replace(PLACEHOLDER_RE, (_whole, idx: string) => {
+  return policy.template.replace(PLACEHOLDER_RE, (_whole, idx: string, tail?: string) => {
     const i = Number(idx);
     const k = policy.keys[i];
-    if (k?.origin) return `${k.origin}/<0;1>/*`;
+    const path = descriptorPathFromPlaceholder(tail);
+    if (k?.origin) return `${k.origin}${path}`;
     if (k?.xpub) {
       const origin = formatKeyOrigin({
         ...emptyKey(k.name || alphabet[i] || `K${i + 1}`),
@@ -217,7 +254,7 @@ export function walletPolicyToDescriptor(policy: Bip388Policy): string {
         derivation: k.derivation,
         xpub: k.xpub,
       });
-      return origin ? `${origin}/<0;1>/*` : k.xpub;
+      return origin ? `${origin}${path}` : `${k.xpub}${path}`;
     }
     return k?.name || alphabet[i] || `K${i + 1}`;
   });
@@ -259,11 +296,11 @@ export function isDefaultKeyPath(template: string): boolean {
 export function toLedgerTemplate(template: string): string {
   const raw = template.replace(/#[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{8}$/i, "").trim();
   const compact = raw.replace(/\s+/g, "");
-  if (/^(wpkh|tr)\(/i.test(compact)) return compact.replace(/\/<0;1>\/\*/g, "/**").replace(/\/<1;0>\/\*/g, "/**");
+  if (/^(wpkh|tr)\(/i.test(compact)) return normalizeBip388Multipath(compact);
   const rewritten = rewriteSortedMultiForCore(raw);
   const wrap = rewritten.match(/^wsh\((.*)\)\s*$/is);
   let inner = wrap ? wrap[1]! : rewritten;
-  inner = inner.replace(/\/<(?:0;1|1;0)>\/*/g, "/**");
+  inner = normalizeBip388Multipath(inner);
   const nMulti = (inner.match(/\b(?:sorted)?multi\(/gi) ?? []).length;
   const bare = /^(?:sorted)?multi\(/i.test(inner) && nMulti === 1;
   inner = inner.replace(/\bsortedmulti\(/gi, "multi(");
@@ -543,14 +580,14 @@ function parseTextPolicy(text: string): Bip388Policy | null {
   if (!lines.length) return null;
   const joined = lines.join("\n");
   if (!/@\d+/.test(joined)) return null;
-  const templateLine = lines.find((l) => /^(wsh|sh|wpkh)\(/i.test(l.replace(/\s+/g, "")));
+  const templateLine = lines.find((l) => /^(wsh|sh|wpkh|tr)\(/i.test(l.replace(/\s+/g, "")));
   if (!templateLine) return null;
   const template = templateLine.replace(/\s+/g, "");
   const nameLine = lines.find(
     (l) =>
       /^(name|wallet)\s*[:=]/i.test(l) ||
       /^BIP388\s+\S/.test(l) ||
-      (!XPUB_RE.test(l) && !/^(wsh|sh|wpkh)\(/i.test(l) && !/^@\d+/.test(l) && l.length < 65),
+      (!XPUB_RE.test(l) && !/^(wsh|sh|wpkh|tr)\(/i.test(l) && !/^@\d+/.test(l) && l.length < 65),
   );
   let name = "Scriptwerk";
   if (nameLine) {
