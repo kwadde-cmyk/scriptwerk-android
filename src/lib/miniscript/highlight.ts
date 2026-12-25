@@ -15,7 +15,7 @@ export const STAGE_PALETTE = ["#7d9b96", "#c4a574", "#c45c4a", "#7db8c9"];
 
 const ORIGIN_RE =
   /\[[0-9a-fA-F]{8}[^\]]*\](?:xpub|tpub|ypub|zpub|vpub|Ypub|Zpub|Vpub)[1-9A-HJ-NP-Za-km-z]+(?:\/(?:<[^>]+>|\d+)\/\*)?/y;
-const FN_RE = /^(sortedmulti|multi|thresh|andor|and_v|and_b|or_i|or_d|or_c|or_b|older|after|pkh|pk|wsh|sh)\b/y;
+const FN_RE = /^(sortedmulti_a|multi_a|sortedmulti|multi|thresh|andor|and_v|and_b|or_i|or_d|or_c|or_b|older|after|pkh|pk|wsh|sh|tr)\b/y;
 const WRAP_RE = /^[ascdjnltuv]:/y;
 const CS_RE = /#[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{8}$/;
 

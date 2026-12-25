@@ -37,7 +37,7 @@ import {
   type PolicyMode,
 } from "@/lib/miniscript/policy-mode";
 import type { PolicySnapshot } from "@/lib/policy-library";
-import { inferSavedOutputKind, policySig } from "@/lib/policy-library";
+import { inferSavedOutputKind, inferSavedTaprootKeys, policySig } from "@/lib/policy-library";
 import { isLocale, localizeMessage, t, type Locale } from "@/lib/i18n";
 import { isAmountUnit, type AmountUnit } from "@/lib/hw/address-check";
 import { useBitcoind } from "@/store/bitcoind";
@@ -63,6 +63,7 @@ type Snapshot = {
   nesting: Nesting;
   mode: StudioMode;
   outputKind: OutputKind;
+  taprootKeys: "pkh" | "multi_a";
   maxOlder: MaxOlder;
   policyMode: PolicyMode;
   originalDescriptor: string;
@@ -81,6 +82,7 @@ function snapOf(s: Snapshot): Snapshot {
     nesting: s.nesting,
     mode: s.mode,
     outputKind: s.outputKind,
+    taprootKeys: s.taprootKeys,
     maxOlder: s.maxOlder,
     policyMode: s.policyMode,
     originalDescriptor: s.originalDescriptor,
@@ -106,14 +108,18 @@ function looksExpert(s: { reuseKeys: boolean; nesting: Nesting; stages: Stage[];
   );
 }
 
-function easyStages(stages: Stage[], taproot = false): Stage[] {
+function easyStages(stages: Stage[], taproot = false, compact = false): Stage[] {
   return stages.map((s) => ({
     ...s,
-    hash: taproot ? true : false,
+    hash: taproot ? !compact : false,
     andv: false,
     sorted: false,
     delay: s.lock === "after" ? s.delay : Math.min(s.delay, 65534),
   }));
+}
+
+function taprootStageHash(taproot: boolean, compact: boolean): boolean {
+  return taproot && !compact;
 }
 
 interface StudioState {
@@ -127,6 +133,7 @@ interface StudioState {
   nesting: Nesting;
   mode: StudioMode;
   outputKind: OutputKind;
+  taprootKeys: "pkh" | "multi_a";
   maxOlder: MaxOlder;
   policyMode: PolicyMode;
   originalDescriptor: string;
@@ -144,6 +151,7 @@ interface StudioState {
   setNesting: (v: Nesting) => void;
   setMode: (mode: StudioMode) => void;
   setOutputKind: (kind: OutputKind) => void;
+  setTaprootKeys: (keys: "pkh" | "multi_a") => void;
   setMaxOlder: (n: MaxOlder) => void;
   setLocale: (locale: Locale) => void;
   setAmountUnit: (unit: AmountUnit) => void;
@@ -227,6 +235,7 @@ function finishImportedPolicy(
       isTaprootDescriptor(classified.originalDescriptor || source) || isTaprootDescriptor(source)
         ? ("taproot" as const)
         : ("segwit" as const),
+    taprootKeys: classified.taprootKeys,
     selectedStageId: null as string | null,
     savedId: null as string | null,
     cleanSig: "",
@@ -387,6 +396,7 @@ export const useStudio = create<StudioState>()(
       nesting: "late",
       mode: "easy",
       outputKind: "segwit",
+      taprootKeys: "multi_a",
       maxOlder: 65534,
       policyMode: "stages",
       originalDescriptor: "",
@@ -424,18 +434,42 @@ export const useStudio = create<StudioState>()(
         if (!isOutputKind(outputKind)) return;
         const cur = get();
         if (!policyIsFrozen(cur.policyMode)) {
+          const compact = outputKind === "taproot" && cur.taprootKeys === "multi_a";
+          const stages = cur.stages.map((s) => ({
+            ...s,
+            hash: taprootStageHash(outputKind === "taproot", compact),
+            sorted: false,
+            andv: false,
+          }));
           mutate({
             outputKind,
-            stages: cur.stages.map((s) => ({
-              ...s,
-              hash: outputKind === "taproot",
-              sorted: false,
-              andv: false,
-            })),
+            ...(stages.length
+              ? applyStageTree(stages, cur.keys, cur.network, cur.reuseKeys, cur.nesting)
+              : { stages }),
           });
           return;
         }
         mutate({ outputKind });
+      },
+      setTaprootKeys: (taprootKeys) => {
+        if (taprootKeys !== "pkh" && taprootKeys !== "multi_a") return;
+        const cur = get();
+        if (policyIsFrozen(cur.policyMode) || cur.outputKind !== "taproot") {
+          mutate({ taprootKeys });
+          return;
+        }
+        const stages = cur.stages.map((s) => ({
+          ...s,
+          hash: taprootStageHash(true, taprootKeys === "multi_a"),
+          sorted: false,
+          andv: false,
+        }));
+        mutate({
+          taprootKeys,
+          ...(stages.length
+            ? applyStageTree(stages, cur.keys, cur.network, cur.reuseKeys, cur.nesting)
+            : { stages }),
+        });
       },
       setMode: (mode) => {
         if (mode === "expert") {
@@ -453,7 +487,13 @@ export const useStudio = create<StudioState>()(
             mode: "easy",
             reuseKeys: false,
             maxOlder: 65534,
-            ...applyStageTree(easyStages(stages, cur.outputKind === "taproot"), keys, network, false, "late"),
+            ...applyStageTree(
+              easyStages(stages, cur.outputKind === "taproot", cur.taprootKeys === "multi_a"),
+              keys,
+              network,
+              false,
+              "late",
+            ),
           });
           return;
         }
@@ -518,19 +558,26 @@ export const useStudio = create<StudioState>()(
         const policyMode = isPolicyMode(snap.policyMode) ? snap.policyMode : "stages";
         const savedId = meta?.id?.trim() || null;
         const outputKind = inferSavedOutputKind(snap, meta?.checksum);
+        const taprootKeys = inferSavedTaprootKeys(snap, meta?.checksum);
         const stages = policyMode === "raw" ? [] : (snap.stages ?? []);
         mutate({
           keys: (snap.keys ?? []).map(normalizeKeyEntry),
           root: snap.root,
           stages:
             outputKind === "taproot"
-              ? stages.map((s) => ({ ...s, hash: true, sorted: false, andv: false }))
+              ? stages.map((s) => ({
+                  ...s,
+                  hash: taprootStageHash(true, taprootKeys === "multi_a"),
+                  sorted: false,
+                  andv: false,
+                }))
               : stages,
           network: "mainnet",
           reuseKeys: Boolean(snap.reuseKeys),
           nesting: snap.nesting === "early" ? "early" : "late",
           mode: snap.mode === "expert" ? "expert" : "easy",
           outputKind,
+          taprootKeys,
           maxOlder: snap.maxOlder === 65535 ? 65535 : 65534,
           policyName: (snap.policyName || "").slice(0, 80),
           policyMode,
@@ -814,7 +861,13 @@ export const useStudio = create<StudioState>()(
             const keys = applyKeyNames(extracted.keys, peeled.keys);
             const reuse = inferReuse(inferStages(extracted.node));
             const taproot = /^tr\(/i.test(wallet.template.replace(/\s+/g, ""));
-            const compiled = compileDescriptor(extracted.node, keys, reuse, taproot ? "taproot" : "segwit");
+            const compiled = compileDescriptor(
+              extracted.node,
+              keys,
+              reuse,
+              taproot ? "taproot" : "segwit",
+              /\b(?:sorted)?multi_a\(/.test(wallet.template) ? "multi_a" : "pkh",
+            );
             mutate(
               finishImportedPolicy(
                 extracted.node,
@@ -1018,6 +1071,7 @@ export const useStudio = create<StudioState>()(
         originalDescriptor: s.originalDescriptor,
         liftWarning: s.liftWarning,
         outputKind: s.outputKind,
+        taprootKeys: s.taprootKeys,
       }),
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<StudioState>;
@@ -1050,6 +1104,18 @@ export const useStudio = create<StudioState>()(
           reuseKeys: next.reuseKeys,
           nesting: next.nesting,
         });
+        if (p.taprootKeys === "multi_a" || p.taprootKeys === "pkh") {
+          next.taprootKeys = p.taprootKeys;
+        } else if (p.outputKind || (p.stages && p.stages.length) || p.root) {
+          next.taprootKeys = inferSavedTaprootKeys({
+            originalDescriptor: next.originalDescriptor,
+            root: next.root,
+            keys: next.keys,
+            stages: next.stages,
+            reuseKeys: next.reuseKeys,
+            nesting: next.nesting,
+          });
+        }
         next.network = "mainnet";
         return next;
       },

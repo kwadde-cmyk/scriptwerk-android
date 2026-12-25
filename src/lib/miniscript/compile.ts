@@ -8,6 +8,101 @@ import { compileStages, aliasReuseKeys, splitDisjuncts, stageKeyOrderVariants, t
 import { TAPROOT_NUMS_HEX, taprootNumsDescriptorKeyFor } from "./nums.ts";
 
 
+export type TaprootKeys = "pkh" | "multi_a";
+
+function unwrapNode(n: MsNode): MsNode {
+  while (n.kind === "wrap") n = n.child;
+  return n;
+}
+
+function keyOnly(n: MsNode): boolean {
+  const cur = unwrapNode(n);
+  return cur.kind === "pk" || cur.kind === "pkh";
+}
+
+function keyName(n: MsNode): string | null {
+  const cur = unwrapNode(n);
+  return cur.kind === "pk" || cur.kind === "pkh" ? cur.key : null;
+}
+
+function collectAndKeys(n: MsNode): string[] | null {
+  const cur = unwrapNode(n);
+  if (cur.kind === "pk" || cur.kind === "pkh") return [cur.key];
+  if (cur.kind === "multi" && cur.k >= cur.keys.length) return [...cur.keys];
+  if (cur.kind === "and_v" || cur.kind === "and_b") {
+    const left = collectAndKeys(cur.left);
+    const right = collectAndKeys(cur.right);
+    if (!left || !right) return null;
+    return [...left, ...right];
+  }
+  return null;
+}
+
+function collectOrKeys(n: MsNode): string[] | null {
+  const cur = unwrapNode(n);
+  if (cur.kind === "pk" || cur.kind === "pkh") return [cur.key];
+  if (cur.kind === "multi" && cur.k === 1) return [...cur.keys];
+  if (cur.kind === "or_i" || cur.kind === "or_d" || cur.kind === "or_c" || cur.kind === "or_b") {
+    const left = collectOrKeys(cur.left);
+    const right = collectOrKeys(cur.right);
+    if (!left || !right) return null;
+    return [...left, ...right];
+  }
+  if (cur.kind === "thresh" && cur.k === 1 && cur.children.every(keyOnly)) {
+    return cur.children.map((c) => keyName(c)!);
+  }
+  return null;
+}
+
+function asMultiA(id: string, k: number, keys: string[], sorted = false): MsNode {
+  return { id, kind: "multi", k, keys, sorted, tapscript: true };
+}
+
+/** Compact Taproot: k-of-n / AND / OR of keys become BIP-342 `multi_a`. Single keys stay `pk`/`pkh`. */
+export function forceMultiA(node: MsNode): MsNode {
+  switch (node.kind) {
+    case "pk":
+    case "pkh":
+      return node;
+    case "multi":
+      return { ...node, tapscript: true, sorted: false };
+    case "thresh": {
+      if (node.children.every(keyOnly)) {
+        return asMultiA(
+          node.id,
+          node.k,
+          node.children.map((c) => keyName(c)!),
+        );
+      }
+      return { ...node, children: node.children.map(forceMultiA) };
+    }
+    case "and_v":
+    case "and_b": {
+      const keys = collectAndKeys(node);
+      if (keys && keys.length >= 2) return asMultiA(node.id, keys.length, keys);
+      return { ...node, left: forceMultiA(node.left), right: forceMultiA(node.right) };
+    }
+    case "or_i":
+    case "or_d":
+    case "or_c":
+    case "or_b": {
+      const keys = collectOrKeys(node);
+      if (keys && keys.length >= 2) return asMultiA(node.id, 1, keys);
+      return { ...node, left: forceMultiA(node.left), right: forceMultiA(node.right) };
+    }
+    case "andor":
+      return { ...node, x: forceMultiA(node.x), y: forceMultiA(node.y), z: forceMultiA(node.z) };
+    case "wrap":
+      return { ...node, child: forceMultiA(node.child) };
+    default:
+      return node;
+  }
+}
+
+export function taprootTree(node: MsNode, keys: TaprootKeys = "pkh"): MsNode {
+  return keys === "multi_a" ? forceMultiA(node) : forcePkh(node);
+}
+
 export function forcePkh(node: MsNode): MsNode {
   switch (node.kind) {
     case "pk":
@@ -55,7 +150,8 @@ function compileNode(node: MsNode): string {
       return `pkh(${node.key})`;
     case "multi": {
       const keys = node.sorted ? [...node.keys].sort((a, b) => a.localeCompare(b)) : node.keys;
-      return `multi(${node.k},${keys.join(",")})`;
+      const name = node.tapscript ? (node.sorted ? "sortedmulti_a" : "multi_a") : "multi";
+      return `${name}(${node.k},${keys.join(",")})`;
     }
     case "thresh":
       return `thresh(${node.k},${node.children.map(compileNode).join(",")})`;
@@ -194,6 +290,7 @@ export function compileDescriptor(
   keys: KeyEntry[],
   reuse = true,
   outputKind: "segwit" | "taproot" = "segwit",
+  taprootKeys: TaprootKeys = "pkh",
 ): { ok: boolean; miniscript: string; descriptor: string; error?: string } {
   if (hasHoles(node)) {
     return {
@@ -204,7 +301,7 @@ export function compileDescriptor(
     };
   }
   const base = reuse ? aliasReuseKeys(node) : node;
-  const tree = outputKind === "taproot" ? forcePkh(base) : base;
+  const tree = outputKind === "taproot" ? taprootTree(base, taprootKeys) : base;
   const miniscript = compileMiniscript(tree);
   const expanded = expandAliasKeys(tree, keys, reuse);
   const inner = rewriteSortedMultiForCore(substituteKeys(miniscript, expanded), tree);
@@ -220,6 +317,7 @@ let cachedNode: MsNode | null = null;
 let cachedKeys: KeyEntry[] | undefined;
 let cachedReuse: boolean | undefined;
 let cachedKind: "segwit" | "taproot" | undefined;
+let cachedTap: TaprootKeys | undefined;
 let cachedOut: ReturnType<typeof compileDescriptor> | null = null;
 
 /** Same root/keys refs (Zustand) skip a second compile in Interpreter / Export / Node. */
@@ -228,18 +326,28 @@ export function compileDescriptorCached(
   keys: KeyEntry[],
   reuse = true,
   outputKind: "segwit" | "taproot" = "segwit",
+  taprootKeys: TaprootKeys = "pkh",
 ): ReturnType<typeof compileDescriptor> | null {
   if (!node) {
     cachedNode = null;
     cachedOut = null;
     return null;
   }
-  if (node === cachedNode && keys === cachedKeys && reuse === cachedReuse && outputKind === cachedKind) return cachedOut;
+  if (
+    node === cachedNode &&
+    keys === cachedKeys &&
+    reuse === cachedReuse &&
+    outputKind === cachedKind &&
+    taprootKeys === cachedTap
+  ) {
+    return cachedOut;
+  }
   cachedNode = node;
   cachedKeys = keys;
   cachedReuse = reuse;
   cachedKind = outputKind;
-  cachedOut = compileDescriptor(node, keys, reuse, outputKind);
+  cachedTap = taprootKeys;
+  cachedOut = compileDescriptor(node, keys, reuse, outputKind, taprootKeys);
   return cachedOut;
 }
 

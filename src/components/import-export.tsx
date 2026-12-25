@@ -59,13 +59,14 @@ export function ImportExportBar() {
   const originalDescriptor = useStudio((s) => s.originalDescriptor);
   const liftWarning = useStudio((s) => s.liftWarning);
   const outputKind = useStudio((s) => s.outputKind);
+  const taprootKeys = useStudio((s) => s.taprootKeys);
   const frozen = policyIsFrozen(policyMode);
   const miniscript = compiled?.miniscript ?? "";
   const descriptor = compiled?.ok ? compiled.descriptor : "";
   const bsms = useMemo(() => (descriptor ? bsmsRecord(descriptor) : ""), [descriptor]);
   const bip = useMemo(
-    () => (exportOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
-    [exportOpen, root, keys, walletName, reuseKeys, outputKind],
+    () => (exportOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind, taprootKeys) : null),
+    [exportOpen, root, keys, walletName, reuseKeys, outputKind, taprootKeys],
   );
 
   function download(filename: string, body: string) {

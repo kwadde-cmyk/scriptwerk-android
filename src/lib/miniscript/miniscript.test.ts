@@ -1979,6 +1979,54 @@ describe("policy template byte length", () => {
     const wsh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 2, keys: ["A", "B"] }]).root, mainKeys);
     assert.equal(ledgerIncorrectDataKey(wsh.policy.template), "hw.err.6a80.segwit");
   });
+
+  it("matches Ledger app-bitcoin nanos ABI sizes for pk, pkh, multi_a, and wrappers", () => {
+    assert.equal(analyzeLedgerPolicy("tr(@0/**)").parsedBytes, 24);
+    assert.equal(analyzeLedgerPolicy("tr(@0/**,pkh(@1/**))").parsedBytes, 56);
+    assert.equal(analyzeLedgerPolicy("tr(@0/**,pk(@1/**))").parsedBytes, 56);
+    assert.equal(analyzeLedgerPolicy("tr(@0/**,multi_a(2,@1/**,@2/**,@3/**))").parsedBytes, 84);
+    assert.equal(analyzeLedgerPolicy("wsh(multi(2,@0/**,@1/**,@2/**))").parsedBytes, 64);
+    assert.equal(analyzeLedgerPolicy("wsh(pkh(@0/**))").parsedBytes, 36);
+  });
+
+  it("flags the user 3-leaf pkh Taproot policy over 320 parsed bytes and fits the multi_a compile", () => {
+    const user =
+      "or_i(and_v(v:thresh(2,pkh(B1),a:pkh(C1),a:pkh(D1)),older(65534)),or_i(and_v(v:and_v(v:pkh(A1),v:pkh(D)),older(60000)),and_v(v:pkh(A),or_b(pkh(B),s:pkh(C)))))";
+    const node = parseAny(user).node;
+    const aliasKeys = [
+      ...mainKeys,
+      ...["A1", "B1", "C1", "D1"].map((name, i) => ({
+        ...emptyKey(name),
+        xpub: BIP32.fromSeed(new Uint8Array(64).fill(i + 21)).derivePath("m/86'/0'/1'").neutered().toBase58(),
+        fingerprint: ["11111111", "22222222", "33333333", "44444444"][i]!,
+        derivation: "86'/0'/1'",
+      })),
+    ];
+    const pkh = toLedgerPolicy(compileBip388(node, aliasKeys, "Vault", false, "taproot", "pkh").policy);
+    const compact = toLedgerPolicy(compileBip388(node, aliasKeys, "Vault", false, "taproot", "multi_a").policy);
+    const pkhSize = analyzeLedgerPolicy(pkh.template);
+    const compactSize = analyzeLedgerPolicy(compact.template);
+    assert.equal(pkh.template.includes("pkh("), true);
+    assert.equal(pkhSize.templateBytes < 192, true);
+    assert.equal((pkhSize.parsedBytes ?? 0) > LEDGER_NANO_S_PARSED_LIMIT, true);
+    assert.equal(pkhSize.hits.includes("parsed-s"), true);
+    assert.match(compact.template, /multi_a\(/);
+    assert.equal(compactSize.templateBytes < 192, true);
+    assert.equal((compactSize.parsedBytes ?? 0) < LEDGER_NANO_S_PARSED_LIMIT, true);
+    assert.equal(compactSize.hits.includes("parsed-s"), false);
+    const compiled = compileDescriptor(node, aliasKeys, false, "taproot", "multi_a");
+    assert.match(compiled.miniscript, /multi_a\(/);
+    assert.equal(parseAny(compiled.descriptor).wrapper, "tr");
+    const receive = compiled.descriptor.replaceAll("/<0;1>/*", "/0/*");
+    assert.match(deriveAddressesLocal(receive, 0, 0)[0] ?? "", /^bc1p/);
+    const pkhDesc = compileDescriptor(node, aliasKeys, false, "taproot", "pkh");
+    assert.notEqual(compiled.descriptor, pkhDesc.descriptor);
+    const pkLeaf = compileDescriptor(parseAny("pk(A)").node, mainKeys, false, "taproot", "multi_a");
+    assert.match(pkLeaf.descriptor, /^tr\(/);
+    assert.match(deriveAddressesLocal(pkLeaf.descriptor.replaceAll("/<0;1>/*", "/0/*"), 0, 0)[0] ?? "", /^bc1p/);
+    const pkhLeaf = compileDescriptor(parseAny("pkh(A)").node, mainKeys, false, "taproot", "pkh");
+    assert.match(pkhLeaf.descriptor, /^tr\(/);
+  });
 });
 
 describe("saved policy output kind", () => {

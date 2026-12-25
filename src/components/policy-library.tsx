@@ -68,6 +68,7 @@ export function PolicyLibraryButton() {
         originalDescriptor,
         liftWarning,
         outputKind: useStudio.getState().outputKind,
+        taprootKeys: useStudio.getState().taprootKeys,
       },
     });
     markSaved(saved.id);

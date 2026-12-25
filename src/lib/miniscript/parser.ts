@@ -9,6 +9,8 @@ const FRAGMENTS = new Set([
   "pkh",
   "multi",
   "sortedmulti",
+  "multi_a",
+  "sortedmulti_a",
   "thresh",
   "older",
   "after",
@@ -159,14 +161,23 @@ function buildFromArgs(name: string, args: string[]): MsNode {
       return { id: uid(), kind: name, n: Math.floor(n) };
     }
     case "multi":
-    case "sortedmulti": {
+    case "sortedmulti":
+    case "multi_a":
+    case "sortedmulti_a": {
       if (args.length < 2) throw new Error("multi braucht k und mindestens einen Key.");
       const k = Number(args[0]);
       const keys = args.slice(1);
       if (!Number.isInteger(k) || k < 1 || k > keys.length) {
         throw new Error(`multi: k=${args[0]} passt nicht zu ${keys.length} Keys.`);
       }
-      return { id: uid(), kind: "multi", k, keys, sorted: name === "sortedmulti" };
+      return {
+        id: uid(),
+        kind: "multi",
+        k,
+        keys,
+        sorted: name === "sortedmulti" || name === "sortedmulti_a",
+        tapscript: name === "multi_a" || name === "sortedmulti_a",
+      };
     }
     case "thresh": {
       if (args.length < 2) throw new Error("thresh braucht k und Zweige.");

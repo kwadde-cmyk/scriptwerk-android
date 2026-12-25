@@ -1,6 +1,6 @@
 import type { MsNode } from "./ast.ts";
 import { collectKeys, hasHoles } from "./ast.ts";
-import { compileMiniscript, expandAliasKeys, forcePkh, nestTapScriptTree, rewriteSortedMultiForCore, wrapDescriptor } from "./compile.ts";
+import { compileMiniscript, expandAliasKeys, nestTapScriptTree, rewriteSortedMultiForCore, taprootTree, wrapDescriptor, type TaprootKeys } from "./compile.ts";
 import { keysAreTestnet, numsXpub } from "./nums.ts";
 import { aliasReuseKeys, splitDisjuncts } from "./stages.ts";
 import {
@@ -135,6 +135,7 @@ export function compileBip388(
   name = "Scriptwerk",
   reuse = true,
   outputKind: "segwit" | "taproot" = "segwit",
+  taprootKeys: TaprootKeys = "pkh",
 ): Bip388CompileResult {
   const policyName = name.trim().slice(0, 64) || "Scriptwerk";
   if (hasHoles(node)) {
@@ -165,9 +166,9 @@ export function compileBip388(
     tokenIndex.set(token, seen.get(id)!);
   }
 
-  const tree = outputKind === "taproot" ? forcePkh(aliased) : aliased;
-  const taprootTree = outputKind === "taproot" && tree.kind !== "pk" && tree.kind !== "pkh";
-  const shift = taprootTree ? 1 : 0;
+  const tree = outputKind === "taproot" ? taprootTree(aliased, taprootKeys) : aliased;
+  const taprootScriptTree = outputKind === "taproot" && tree.kind !== "pk" && tree.kind !== "pkh";
+  const shift = taprootScriptTree ? 1 : 0;
 
   const sortedTokens = [...tokenIndex.keys()].sort((a, b) => b.length - a.length);
   const place = (text: string) => {
@@ -188,7 +189,7 @@ export function compileBip388(
 
   const nums = numsXpub(keysAreTestnet(normalized));
   const policyKeys: Bip388Key[] = [];
-  if (taprootTree) {
+  if (taprootScriptTree) {
     policyKeys.push({
       index: 0,
       name: "NUMS",
@@ -221,7 +222,7 @@ export function compileBip388(
     warnings.push(`missingFp:${missingFp.join(",")}`);
   }
 
-  const template = taprootTree
+  const template = taprootScriptTree
     ? `tr(@0/**,${leaves && leaves.length > 1 ? nestTapScriptTree(leaves) : (leaves?.[0] ?? inner)})`
     : wrapDescriptor(inner, outputKind, leaves);
 

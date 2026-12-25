@@ -15,21 +15,25 @@ export const LEDGER_NANO_SP_TAPTREE_DEPTH = 9;
 export const LEDGER_MAX_THRESH_NESTING = 4;
 
 /**
- * Parsed AST sizes from Ledger app-bitcoin `wallet.h` (relative 16-bit pointers).
- * `parse_descriptor_template` 4-byte-aligns every allocation.
+ * Parsed AST sizes from Ledger app-bitcoin `nanos` (`wallet.h` + `wallet.c`),
+ * measured with the Nano S ABI (`-fshort-enums`, 4-byte alignment).
+ * Header comments list packed 2/4-byte nodes; the compiled `unsigned int`
+ * miniscript flags make `policy_node_t` 8 bytes, so `pk`/`pkh` are 12+12=24
+ * bytes. `pk()` / `pkh()` stay `TOKEN_PK` / `TOKEN_PKH` — they are not rewritten
+ * into a `c:` wrapper node. `parse_descriptor_template` 4-byte-aligns every allocation.
  */
 const SIZE = {
-  constant: 4,
-  withScript: 4,
-  withScript2: 6,
-  withScript3: 8,
-  withKey: 4,
+  constant: 8,
+  withScript: 12,
+  withScript2: 12,
+  withScript3: 16,
+  withKey: 12,
   placeholder: 12,
-  uint32: 8,
-  multisig: 12,
-  scriptlist: 8,
-  thresh: 12,
-  tr: 6,
+  uint32: 12,
+  multisig: 16,
+  scriptlist: 4,
+  thresh: 16,
+  tr: 12,
   tree: 6,
 } as const;
 

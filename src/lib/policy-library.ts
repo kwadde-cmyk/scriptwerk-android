@@ -19,6 +19,7 @@ export type PolicySnapshot = {
   nesting: Nesting;
   mode: "easy" | "expert";
   outputKind?: "segwit" | "taproot";
+  taprootKeys?: "pkh" | "multi_a";
   maxOlder: MaxOlder;
   policyName: string;
   policyMode?: PolicyMode;
@@ -63,6 +64,31 @@ export function inferSavedOutputKind(
   }
   if ((snap.keys ?? []).some((k) => /^(m\/)?86'/.test((k.derivation || "").trim()))) return "taproot";
   return "segwit";
+}
+
+/** Old Taproot saves stay `pkh` so addresses do not change. `multi_a` is restored from the snapshot or descriptor. */
+export function inferSavedTaprootKeys(
+  snap: Pick<PolicySnapshot, "taprootKeys" | "originalDescriptor" | "root" | "keys" | "stages" | "reuseKeys" | "nesting">,
+  checksum?: string,
+): "pkh" | "multi_a" {
+  if (snap.taprootKeys === "multi_a" || snap.taprootKeys === "pkh") return snap.taprootKeys;
+  const src = `${snap.originalDescriptor ?? ""}`;
+  if (/\b(?:sorted)?multi_a\(/.test(src)) return "multi_a";
+  const want = (checksum ?? "").trim().toLowerCase();
+  const roots = [];
+  if (snap.root) roots.push(snap.root);
+  if (snap.stages?.length) {
+    roots.push(compileStages(snap.stages, Boolean(snap.reuseKeys), snap.nesting === "early" ? "early" : "late").root);
+  }
+  if (want) {
+    for (const root of roots) {
+      const compact = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "taproot", "multi_a");
+      if (compact.ok && peekChecksum(compact.descriptor) === want) return "multi_a";
+      const hashed = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "taproot", "pkh");
+      if (hashed.ok && peekChecksum(hashed.descriptor) === want) return "pkh";
+    }
+  }
+  return "pkh";
 }
 
 /** Stable fingerprint of the design (ids ignored). Used to detect unsaved edits. */

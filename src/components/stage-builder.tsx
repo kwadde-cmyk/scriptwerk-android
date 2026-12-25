@@ -44,8 +44,9 @@ export function StageBuilder() {
 
   function addStage() {
     const taproot = useStudio.getState().outputKind === "taproot";
+    const compact = taproot && useStudio.getState().taprootKeys === "multi_a";
     if (!stages.length) {
-      setStages(defaultStages().map((s) => (taproot ? { ...s, hash: true } : s)));
+      setStages(defaultStages().map((s) => (taproot ? { ...s, hash: !compact } : s)));
       return;
     }
     const spec = nextStageSpec(stages, maxOlder, tip);
@@ -57,7 +58,7 @@ export function StageBuilder() {
         lock: spec.lock === "after" ? "after" : undefined,
         k: 1,
         keys: [],
-        hash: taproot ? true : undefined,
+        hash: taproot ? !compact : undefined,
       },
     ]);
   }
@@ -116,9 +117,42 @@ export function StageBuilder() {
 function TaprootHint() {
   const { t } = useT();
   const kind = useStudio((s) => s.outputKind);
+  const taprootKeys = useStudio((s) => s.taprootKeys);
+  const setTaprootKeys = useStudio((s) => s.setTaprootKeys);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
   if (kind !== "taproot" || frozen) return null;
-  return <p className="mt-2 text-2xs text-pretty text-fg-muted">{t("output.taprootHint")}</p>;
+  return (
+    <div className="mt-2 space-y-1.5">
+      <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("output.taprootKeys")}</p>
+      <div className="flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          aria-pressed={taprootKeys === "multi_a"}
+          onClick={() => setTaprootKeys("multi_a")}
+          className={
+            taprootKeys === "multi_a"
+              ? "h-9 rounded-full bg-primary px-3 text-xs text-primary-foreground"
+              : "h-9 rounded-full border border-border px-3 text-xs text-fg-muted hover:bg-muted hover:text-fg"
+          }
+        >
+          {t("output.taprootCompact")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={taprootKeys === "pkh"}
+          onClick={() => setTaprootKeys("pkh")}
+          className={
+            taprootKeys === "pkh"
+              ? "h-9 rounded-full bg-primary px-3 text-xs text-primary-foreground"
+              : "h-9 rounded-full border border-border px-3 text-xs text-fg-muted hover:bg-muted hover:text-fg"
+          }
+        >
+          {t("output.taprootPkh")}
+        </button>
+      </div>
+      <p className="text-2xs text-pretty text-fg-muted">{t("output.taprootHint")}</p>
+    </div>
+  );
 }
 
 export function ExpertPolicySettings() {
@@ -232,6 +266,7 @@ function StageCard({
 }) {
   const { t, locale } = useT();
   const taproot = useStudio((s) => s.outputKind === "taproot");
+  const compactTaproot = useStudio((s) => s.outputKind === "taproot" && s.taprootKeys === "multi_a");
   const n = stage.keys.length;
   const k = Math.min(Math.max(stage.k, 1), Math.max(n, 1));
   const byName = new Map(entries.map((e) => [e.name, e]));
@@ -446,9 +481,9 @@ function StageCard({
       {expert ? (
       <div className="mt-3" onClick={(e) => e.stopPropagation()}>
         <Label>{t("stages.pubkey")}</Label>
-        <p className="mt-0.5 text-2xs text-pretty text-fg-muted">{t(taproot ? "stages.pkHintTaproot" : "stages.pkHint")}</p>
+        <p className="mt-0.5 text-2xs text-pretty text-fg-muted">{t(taproot ? (compactTaproot ? "stages.pkHintTaprootCompact" : "stages.pkHintTaproot") : "stages.pkHint")}</p>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          {taproot ? (
+          {taproot && !compactTaproot ? (
             <button
               type="button"
               aria-pressed={false}
@@ -474,10 +509,10 @@ function StageCard({
           )}
           <button
             type="button"
-            aria-pressed={Boolean(stage.hash) || taproot}
+            aria-pressed={Boolean(stage.hash) || (taproot && !compactTaproot)}
             onClick={() => onChange({ ...stage, hash: true, sorted: false, andv: false })}
             className={
-              stage.hash || taproot
+              stage.hash || (taproot && !compactTaproot)
                 ? "h-9 rounded-full bg-primary px-3 font-mono text-xs text-primary-foreground"
                 : "h-9 rounded-full border border-border px-3 font-mono text-xs text-fg-muted hover:bg-muted hover:text-fg"
             }

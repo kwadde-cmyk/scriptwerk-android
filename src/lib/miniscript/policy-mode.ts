@@ -1,7 +1,7 @@
 import type { KeyEntry } from "./keys.ts";
 import type { MsNode } from "./ast.ts";
 import { descsumCreate, stripChecksum } from "./checksum.ts";
-import { compileDescriptor, compileDescriptorCached } from "./compile.ts";
+import { compileDescriptor, compileDescriptorCached, type TaprootKeys } from "./compile.ts";
 import { compileStages, inferNesting, liftIncompleteReason, type Nesting, type Stage } from "./stages.ts";
 import type { ParseResult } from "./parser.ts";
 
@@ -119,6 +119,7 @@ export function compiledForStudio(s: {
   keys: KeyEntry[];
   reuseKeys: boolean;
   outputKind?: "segwit" | "taproot";
+  taprootKeys?: TaprootKeys;
 }): ReturnType<typeof compileDescriptor> | null {
   if (policyIsFrozen(s.policyMode) && s.originalDescriptor) {
     if (frozenCache?.src === s.originalDescriptor) return frozenCache.out;
@@ -126,7 +127,13 @@ export function compiledForStudio(s: {
     frozenCache = { src: s.originalDescriptor, out };
     return out;
   }
-  return compileDescriptorCached(s.root, s.keys, s.reuseKeys, s.outputKind === "taproot" ? "taproot" : "segwit");
+  return compileDescriptorCached(
+    s.root,
+    s.keys,
+    s.reuseKeys,
+    s.outputKind === "taproot" ? "taproot" : "segwit",
+    s.taprootKeys === "multi_a" ? "multi_a" : "pkh",
+  );
 }
 
 export function inferReuse(stages: Stage[]): boolean {
@@ -150,6 +157,7 @@ export function classifyImportedPolicy(opts: {
   liftWarning?: string;
   reuseKeys: boolean;
   nesting: Nesting;
+  taprootKeys: "pkh" | "multi_a";
 } {
   const originalDescriptor = ensureDescriptor(opts.source);
   const nesting = inferNesting(opts.root);
@@ -164,25 +172,31 @@ export function classifyImportedPolicy(opts: {
       liftWarning: incomplete ?? "empty",
       reuseKeys: preferReuse,
       nesting,
+      taprootKeys: "pkh",
     };
   }
 
   const outputKind = isTaprootDescriptor(opts.source) ? "taproot" : "segwit";
+  const tapModes: Array<"pkh" | "multi_a"> = outputKind === "taproot" ? ["multi_a", "pkh"] : ["pkh"];
   for (const reuse of [preferReuse, !preferReuse]) {
-    const rebuilt = compileDescriptor(
-      compileStages(opts.stages, reuse, nesting).root,
-      opts.keys,
-      reuse,
-      outputKind,
-    );
-    if (rebuilt.ok && descriptorsEquivalent(originalDescriptor, rebuilt.descriptor)) {
-      return {
-        mode: "stages",
-        stages: opts.stages,
-        originalDescriptor: "",
-        reuseKeys: reuse,
-        nesting,
-      };
+    for (const taprootKeys of tapModes) {
+      const rebuilt = compileDescriptor(
+        compileStages(opts.stages, reuse, nesting).root,
+        opts.keys,
+        reuse,
+        outputKind,
+        taprootKeys,
+      );
+      if (rebuilt.ok && descriptorsEquivalent(originalDescriptor, rebuilt.descriptor)) {
+        return {
+          mode: "stages",
+          stages: opts.stages,
+          originalDescriptor: "",
+          reuseKeys: reuse,
+          nesting,
+          taprootKeys,
+        };
+      }
     }
   }
 
@@ -193,6 +207,7 @@ export function classifyImportedPolicy(opts: {
     liftWarning: "recompile",
     reuseKeys: preferReuse,
     nesting,
+    taprootKeys: /\b(?:sorted)?multi_a\(/.test(originalDescriptor) ? "multi_a" : "pkh",
   };
 }
 

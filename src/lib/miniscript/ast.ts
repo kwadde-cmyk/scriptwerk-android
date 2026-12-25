@@ -6,7 +6,7 @@ export type MsNode =
   | { id: string; kind: "hole"; hint?: string }
   | { id: string; kind: "pk"; key: string }
   | { id: string; kind: "pkh"; key: string }
-  | { id: string; kind: "multi"; k: number; keys: string[]; sorted?: boolean }
+  | { id: string; kind: "multi"; k: number; keys: string[]; sorted?: boolean; tapscript?: boolean }
   | { id: string; kind: "thresh"; k: number; children: MsNode[] }
   | { id: string; kind: "older"; n: number }
   | { id: string; kind: "after"; n: number }

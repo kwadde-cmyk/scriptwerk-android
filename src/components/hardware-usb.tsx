@@ -87,6 +87,7 @@ function HardwareDialogBody() {
   const reuseKeys = useStudio((s) => s.reuseKeys);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
   const outputKind = useStudio((s) => s.outputKind);
+  const taprootKeys = useStudio((s) => s.taprootKeys);
   const dialogOpen = useHardware((s) => s.open);
   const session = useHardware((s) => s.session);
   const [path, setPath] = useState(defaultAccountPath());
@@ -95,8 +96,8 @@ function HardwareDialogBody() {
 
   const pending = keys.find((k) => k.id === pendingKeyId) ?? null;
   const bip = useMemo(
-    () => (!frozen && dialogOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
-    [frozen, dialogOpen, root, keys, reuseKeys, walletName, outputKind],
+    () => (!frozen && dialogOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind, taprootKeys) : null),
+    [frozen, dialogOpen, root, keys, reuseKeys, walletName, outputKind, taprootKeys],
   );
   const ready = Boolean(session);
   const errText = error
@@ -312,6 +313,7 @@ function AddressCheckPanel({
   const keys = useStudio((s) => s.keys);
   const reuseKeys = useStudio((s) => s.reuseKeys);
   const outputKind = useStudio((s) => s.outputKind);
+  const taprootKeys = useStudio((s) => s.taprootKeys);
   const network = useStudio((s) => s.network);
   const getWalletAddress = useHardware((s) => s.getWalletAddress);
   const nodeStatus = useBitcoind((s) => s.status);
@@ -330,8 +332,8 @@ function AddressCheckPanel({
   const [done, setDone] = useState(false);
 
   const bip = useMemo(
-    () => (root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
-    [root, keys, walletName, reuseKeys, outputKind],
+    () => (root ? compileBip388(root, keys, walletName, reuseKeys, outputKind, taprootKeys) : null),
+    [root, keys, walletName, reuseKeys, outputKind, taprootKeys],
   );
   const compiled = useStudio(compiledForStudio);
 
