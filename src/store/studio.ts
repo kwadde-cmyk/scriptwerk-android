@@ -37,7 +37,7 @@ import {
   type PolicyMode,
 } from "@/lib/miniscript/policy-mode";
 import type { PolicySnapshot } from "@/lib/policy-library";
-import { policySig } from "@/lib/policy-library";
+import { inferSavedOutputKind, policySig } from "@/lib/policy-library";
 import { isLocale, localizeMessage, t, type Locale } from "@/lib/i18n";
 import { isAmountUnit, type AmountUnit } from "@/lib/hw/address-check";
 import { useBitcoind } from "@/store/bitcoind";
@@ -154,7 +154,7 @@ interface StudioState {
     text: string,
     labelsMode?: "overwrite" | "keep",
   ) => { ok: true; n: number } | { ok: false; error: string } | { ok: "confirm"; names: string[] };
-  loadSnapshot: (snap: PolicySnapshot, meta?: { id?: string }) => void;
+  loadSnapshot: (snap: PolicySnapshot, meta?: { id?: string; checksum?: string }) => void;
   select: (id: string | null) => void;
   selectStage: (id: string | null) => void;
   undo: () => void;
@@ -223,7 +223,10 @@ function finishImportedPolicy(
     liftWarning: classified.liftWarning ?? "",
     reuseKeys: classified.reuseKeys,
     nesting: classified.nesting,
-    outputKind: isTaprootDescriptor(classified.originalDescriptor || source) ? ("taproot" as const) : ("segwit" as const),
+    outputKind:
+      isTaprootDescriptor(classified.originalDescriptor || source) || isTaprootDescriptor(source)
+        ? ("taproot" as const)
+        : ("segwit" as const),
     selectedStageId: null as string | null,
     savedId: null as string | null,
     cleanSig: "",
@@ -514,15 +517,20 @@ export const useStudio = create<StudioState>()(
       loadSnapshot: (snap, meta) => {
         const policyMode = isPolicyMode(snap.policyMode) ? snap.policyMode : "stages";
         const savedId = meta?.id?.trim() || null;
+        const outputKind = inferSavedOutputKind(snap, meta?.checksum);
+        const stages = policyMode === "raw" ? [] : (snap.stages ?? []);
         mutate({
           keys: (snap.keys ?? []).map(normalizeKeyEntry),
           root: snap.root,
-          stages: policyMode === "raw" ? [] : (snap.stages ?? []),
+          stages:
+            outputKind === "taproot"
+              ? stages.map((s) => ({ ...s, hash: true, sorted: false, andv: false }))
+              : stages,
           network: "mainnet",
           reuseKeys: Boolean(snap.reuseKeys),
           nesting: snap.nesting === "early" ? "early" : "late",
           mode: snap.mode === "expert" ? "expert" : "easy",
-          outputKind: snap.outputKind === "taproot" || isTaprootDescriptor(snap.originalDescriptor ?? "") ? "taproot" : "segwit",
+          outputKind,
           maxOlder: snap.maxOlder === 65535 ? 65535 : 65534,
           policyName: (snap.policyName || "").slice(0, 80),
           policyMode,
@@ -769,6 +777,11 @@ export const useStudio = create<StudioState>()(
                 originalDescriptor: bundle.originalDescriptor || sourceFromParse(parsed),
                 liftWarning: bundle.liftWarning || "",
                 reuseKeys: bundle.reuseKeys ?? get().reuseKeys,
+                outputKind:
+                  bundle.outputKind === "taproot" ||
+                  isTaprootDescriptor(bundle.originalDescriptor || bundle.descriptor || sourceFromParse(parsed))
+                    ? "taproot"
+                    : "segwit",
                 savedId: null,
                 cleanSig: "",
                 ...(bundle.labels
@@ -800,12 +813,13 @@ export const useStudio = create<StudioState>()(
             const extracted = materializeWalletPolicy(wallet, [...get().keys, ...peeled.keys]);
             const keys = applyKeyNames(extracted.keys, peeled.keys);
             const reuse = inferReuse(inferStages(extracted.node));
-            const compiled = compileDescriptor(extracted.node, keys, reuse);
+            const taproot = /^tr\(/i.test(wallet.template.replace(/\s+/g, ""));
+            const compiled = compileDescriptor(extracted.node, keys, reuse, taproot ? "taproot" : "segwit");
             mutate(
               finishImportedPolicy(
                 extracted.node,
                 keys,
-                compiled.ok ? compiled.descriptor : peeled.body,
+                compiled.ok ? compiled.descriptor : wallet.template || peeled.body,
                 { reuseKeys: reuse },
               ),
             );
@@ -1003,6 +1017,7 @@ export const useStudio = create<StudioState>()(
         policyMode: s.policyMode,
         originalDescriptor: s.originalDescriptor,
         liftWarning: s.liftWarning,
+        outputKind: s.outputKind,
       }),
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<StudioState>;
@@ -1026,6 +1041,15 @@ export const useStudio = create<StudioState>()(
           next.originalDescriptor = next.originalDescriptor ?? "";
           next.liftWarning = next.liftWarning ?? "";
         }
+        next.outputKind = inferSavedOutputKind({
+          outputKind: isOutputKind(p.outputKind) ? p.outputKind : undefined,
+          originalDescriptor: next.originalDescriptor,
+          root: next.root,
+          keys: next.keys,
+          stages: next.stages,
+          reuseKeys: next.reuseKeys,
+          nesting: next.nesting,
+        });
         next.network = "mainnet";
         return next;
       },

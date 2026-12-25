@@ -22,6 +22,7 @@ import type { Bip388Policy } from "@/lib/miniscript/bip388";
 import { withPartialSigs } from "@/lib/tx/psbt";
 import { ledgerPolicyReady, isDefaultKeyPath, isDefaultTr, isDefaultWpkh } from "@/lib/miniscript/bip388";
 import { alignLedgerOrigin, isHmacHex, policyCacheKey } from "./address-check.ts";
+import { ledgerIncorrectDataKey } from "@/lib/miniscript/ledger-policy";
 import { formatOrigin, hwErrorMessage, normalizeHwPath, pathToDerivation, type HwSession } from "./types.ts";
 import { installNativeUsbPolyfill } from "./native-usb.ts";
 
@@ -173,7 +174,8 @@ async function openLedgerSessionInner(): Promise<HwSession> {
         const hmac = await registerWp(policy);
         return { hmac };
       } catch (err) {
-        throw new Error(hwErrorMessage(err));
+        const mapped = hwErrorMessage(err);
+        throw new Error(mapped === "hw.err.6a80" ? ledgerIncorrectDataKey(policy.template) : mapped);
       }
     },
     async getWalletAddress({ policy, hmac, change, index, display }) {
@@ -205,7 +207,8 @@ async function openLedgerSessionInner(): Promise<HwSession> {
         return await app.getWalletAddress(wp, null, change, index, display);
       } catch (err) {
         if (isFileNotFound(err)) throw new Error("hw.err.6a82addr");
-        throw new Error(hwErrorMessage(err));
+        const mapped = hwErrorMessage(err);
+        throw new Error(mapped === "hw.err.6a80" ? ledgerIncorrectDataKey(policy.template) : mapped);
       }
     },
     async close() {
@@ -237,7 +240,8 @@ async function openLedgerSessionInner(): Promise<HwSession> {
           })),
         );
       } catch (err) {
-        throw new Error(hwErrorMessage(err));
+        const mapped = hwErrorMessage(err);
+        throw new Error(mapped === "hw.err.6a80" ? ledgerIncorrectDataKey(policy.template) : mapped);
       }
     },
   };

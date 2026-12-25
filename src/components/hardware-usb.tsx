@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { compileBip388 } from "@/lib/miniscript/bip388";
 import { compiledForStudio, policyIsFrozen } from "@/lib/miniscript/policy-mode";
+import { ledgerIncorrectDataKey, ledgerPolicyOverNanoSPlus } from "@/lib/miniscript/ledger-policy";
+import { PolicyByteMeter } from "@/components/policy-byte-meter";
 import {
   allRequestedMatch,
   chainMatches,
@@ -84,6 +86,7 @@ function HardwareDialogBody() {
   const root = useStudio((s) => s.root);
   const reuseKeys = useStudio((s) => s.reuseKeys);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const outputKind = useStudio((s) => s.outputKind);
   const dialogOpen = useHardware((s) => s.open);
   const session = useHardware((s) => s.session);
   const [path, setPath] = useState(defaultAccountPath());
@@ -92,19 +95,24 @@ function HardwareDialogBody() {
 
   const pending = keys.find((k) => k.id === pendingKeyId) ?? null;
   const bip = useMemo(
-    () => (!frozen && dialogOpen && root ? compileBip388(root, keys, walletName, reuseKeys, useStudio.getState().outputKind) : null),
-    [frozen, dialogOpen, root, keys, reuseKeys, walletName],
+    () => (!frozen && dialogOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
+    [frozen, dialogOpen, root, keys, reuseKeys, walletName, outputKind],
   );
   const ready = Boolean(session);
-  const errText = error ? localizeMessage(locale, error) : null;
+  const errText = error
+    ? error === "hw.err.6a80" && bip?.ok
+      ? localizeMessage(locale, ledgerIncorrectDataKey(bip.policy.template))
+      : localizeMessage(locale, error)
+    : null;
 
   async function run(fn: () => Promise<void>) {
     setBusyAction("1");
     try {
       await fn();
     } catch (err) {
-      const msg = localizeMessage(locale, err instanceof Error ? err.message : "hw.err.generic");
-      toast.error(msg);
+      const raw = err instanceof Error ? err.message : "hw.err.generic";
+      const key = raw === "hw.err.6a80" && bip?.ok ? ledgerIncorrectDataKey(bip.policy.template) : raw;
+      toast.error(localizeMessage(locale, key));
     } finally {
       setBusyAction(null);
     }
@@ -239,6 +247,9 @@ function HardwareDialogBody() {
                     toast.error(bip?.error ?? t("export.none"));
                     return;
                   }
+                  if (kind === "ledger" && ledgerPolicyOverNanoSPlus(bip.policy.template)) {
+                    throw new Error(ledgerIncorrectDataKey(bip.policy.template));
+                  }
                   const key = policyCacheKey(bip.policy);
                   const reused = Boolean(lastHmac && policyHmacKey === key);
                   await registerPolicy(bip.policy);
@@ -263,6 +274,9 @@ function HardwareDialogBody() {
             <p className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-pretty text-warn">
               {t("hw.frozen")}
             </p>
+          ) : null}
+          {kind === "ledger" ? (
+            <PolicyByteMeter template={bip?.ok ? bip.policy.template : null} frozen={frozen} />
           ) : null}
           {kind === "ledger" ? (
             <p className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-2xs text-pretty text-warn">
@@ -297,6 +311,7 @@ function AddressCheckPanel({
   const root = useStudio((s) => s.root);
   const keys = useStudio((s) => s.keys);
   const reuseKeys = useStudio((s) => s.reuseKeys);
+  const outputKind = useStudio((s) => s.outputKind);
   const network = useStudio((s) => s.network);
   const getWalletAddress = useHardware((s) => s.getWalletAddress);
   const nodeStatus = useBitcoind((s) => s.status);
@@ -315,8 +330,8 @@ function AddressCheckPanel({
   const [done, setDone] = useState(false);
 
   const bip = useMemo(
-    () => (root ? compileBip388(root, keys, walletName, reuseKeys, useStudio.getState().outputKind) : null),
-    [root, keys, walletName, reuseKeys],
+    () => (root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
+    [root, keys, walletName, reuseKeys, outputKind],
   );
   const compiled = useStudio(compiledForStudio);
 

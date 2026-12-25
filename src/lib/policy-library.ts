@@ -2,6 +2,9 @@ import type { MsNode } from "./miniscript/ast.ts";
 import type { KeyEntry } from "./miniscript/keys.ts";
 import type { MaxOlder, Nesting, Stage } from "./miniscript/stages.ts";
 import type { PolicyMode } from "./miniscript/policy-mode.ts";
+import { compileDescriptor } from "./miniscript/compile.ts";
+import { compileStages } from "./miniscript/stages.ts";
+import { isTaprootDescriptor } from "./miniscript/policy-mode.ts";
 import { uid } from "./utils.ts";
 
 export const POLICY_LIBRARY_KEY = "scriptwerk-policies-v1";
@@ -35,6 +38,31 @@ export type SavedPolicy = {
 export function peekChecksum(descriptor: string): string {
   const m = descriptor.trim().match(/#([a-z0-9]{8})\s*$/i);
   return m ? m[1]!.toLowerCase() : "";
+}
+
+/** Restore SegWit vs Taproot from a saved snapshot, including older saves without `outputKind`. */
+export function inferSavedOutputKind(
+  snap: Pick<PolicySnapshot, "outputKind" | "originalDescriptor" | "root" | "keys" | "stages" | "reuseKeys" | "nesting">,
+  checksum?: string,
+): "segwit" | "taproot" {
+  if (snap.outputKind === "taproot" || snap.outputKind === "segwit") return snap.outputKind;
+  if (isTaprootDescriptor(snap.originalDescriptor ?? "")) return "taproot";
+  const want = (checksum ?? "").trim().toLowerCase();
+  const roots = [];
+  if (snap.root) roots.push(snap.root);
+  if (snap.stages?.length) {
+    roots.push(compileStages(snap.stages, Boolean(snap.reuseKeys), snap.nesting === "early" ? "early" : "late").root);
+  }
+  if (want) {
+    for (const root of roots) {
+      const tap = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "taproot");
+      if (tap.ok && peekChecksum(tap.descriptor) === want) return "taproot";
+      const seg = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "segwit");
+      if (seg.ok && peekChecksum(seg.descriptor) === want) return "segwit";
+    }
+  }
+  if ((snap.keys ?? []).some((k) => /^(m\/)?86'/.test((k.derivation || "").trim()))) return "taproot";
+  return "segwit";
 }
 
 /** Stable fingerprint of the design (ids ignored). Used to detect unsaved edits. */

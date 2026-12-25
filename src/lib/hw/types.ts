@@ -76,6 +76,7 @@ export function hwErrorMessage(err: unknown): string {
   if (/iframe|SecurityError/i.test(msg)) return "hw.err.iframe";
   if (/user abort|cancelled|0x6985|denied by the user/i.test(msg)) return "hw.err.abort";
   if (/0x6a82|FILE_NOT_FOUND/i.test(msg) || e.statusCode === 0x6a82) return "hw.err.6a82";
+  if (/^hw\.err\.6a80/.test(msg)) return msg;
   if (/0x6a80|INCORRECT_DATA|Invalid data received/i.test(msg) || e.statusCode === 0x6a80) return "hw.err.6a80";
   if (/locked|pin/i.test(msg)) return "hw.err.locked";
   if (/Please update your Ledger Bitcoin app/i.test(msg)) return "hw.err.appUpdate";

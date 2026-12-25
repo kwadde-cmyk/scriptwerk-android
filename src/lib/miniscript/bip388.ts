@@ -664,6 +664,7 @@ export function formatScriptwerkJson(opts: {
   policyMode?: string;
   originalDescriptor?: string;
   liftWarning?: string;
+  outputKind?: "segwit" | "taproot";
   labels?: Record<string, StoredLabel>;
 }): string {
   const labels = opts.labels ? Object.values(opts.labels).filter((l) => l.label || l.spendable !== undefined) : [];
@@ -679,6 +680,7 @@ export function formatScriptwerkJson(opts: {
       policyMode: opts.policyMode || "stages",
       originalDescriptor: opts.originalDescriptor || "",
       liftWarning: opts.liftWarning || "",
+      outputKind: opts.outputKind === "taproot" ? "taproot" : "segwit",
       keys: opts.keys.map((k) => ({
         name: k.name,
         label: k.note,
@@ -712,6 +714,7 @@ export function parseScriptwerkBundle(text: string): {
   policyMode?: string;
   originalDescriptor?: string;
   liftWarning?: string;
+  outputKind?: "segwit" | "taproot";
   labels?: Record<string, StoredLabel>;
 } | null {
   let parsed: unknown;
@@ -773,6 +776,7 @@ export function parseScriptwerkBundle(text: string): {
     policyMode: firstString(rec, ["policyMode"]) || undefined,
     originalDescriptor: firstString(rec, ["originalDescriptor"]) || undefined,
     liftWarning: firstString(rec, ["liftWarning"]) || undefined,
+    outputKind: firstString(rec, ["outputKind"]) === "taproot" ? "taproot" : firstString(rec, ["outputKind"]) === "segwit" ? "segwit" : undefined,
     labels,
   };
 }

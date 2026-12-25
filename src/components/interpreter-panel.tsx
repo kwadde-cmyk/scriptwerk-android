@@ -1,7 +1,5 @@
 import { bsmsRecord, descriptorOrderVariants } from "@/lib/miniscript/compile";
-import { compileBip388 } from "@/lib/miniscript/bip388";
 import { compiledForStudio, policyIsFrozen } from "@/lib/miniscript/policy-mode";
-import { PolicyByteMeter, PolicyBytePeek } from "@/components/policy-byte-meter";
 import { descriptorChecksums, peekScript } from "@/lib/miniscript/highlight";
 import { stageOrderCount } from "@/lib/miniscript/stages";
 import { explainPolicy } from "@/lib/miniscript/explain";
@@ -45,19 +43,9 @@ export const InterpreterPanel = memo(function InterpreterPanel({ toolbarStart }:
     [root, locale],
   );
   const compiled = useStudio(compiledForStudio);
-  const reuseKeys = useStudio((s) => s.reuseKeys);
-  const outputKind = useStudio((s) => s.outputKind);
-  const walletName = useStudio((s) => s.policyName);
-  const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
   const ms = compiled?.miniscript ?? "";
   const descriptorText = compiled?.ok ? compiled.descriptor : compiled?.error ?? t("read.noPolicy");
-  const descriptor = compiled?.ok ? compiled.descriptor : "";
   const bsms = compiled?.ok ? bsmsRecord(compiled.descriptor) : "";
-  const bip = useMemo(
-    () => (root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
-    [root, keys, walletName, reuseKeys, outputKind],
-  );
-  const template = bip?.ok ? bip.policy.template : null;
 
   return (
     <Tabs value={sheet} onValueChange={setSheet} className="flex h-full min-h-0 flex-col">
@@ -136,32 +124,8 @@ export const InterpreterPanel = memo(function InterpreterPanel({ toolbarStart }:
             ) : null}
             <OrderVariants />
             <ScriptPeek title="Miniscript" value={ms} />
-            <ScriptPeek
-              title="Descriptor"
-              value={descriptorText}
-              peek={<PolicyBytePeek template={template} descriptor={descriptor} />}
-              detail={
-                descriptor ? (
-                  <PolicyByteMeter descriptor={descriptor} bsms={bsms} template={template} frozen={frozen} />
-                ) : null
-              }
-            />
-            <ScriptPeek
-              title="BSMS"
-              value={bsms}
-              peek={<PolicyBytePeek template={template} descriptor={descriptor} />}
-              detail={
-                bsms ? (
-                  <PolicyByteMeter
-                    descriptor={descriptor}
-                    bsms={bsms}
-                    template={template}
-                    frozen={frozen}
-                    showBsms
-                  />
-                ) : null
-              }
-            />
+            <ScriptPeek title="Descriptor" value={descriptorText} />
+            <ScriptPeek title="BSMS" value={bsms} />
             <NodeCheckCard />
           </div>
         </ScrollArea>

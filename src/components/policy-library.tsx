@@ -67,6 +67,7 @@ export function PolicyLibraryButton() {
         policyMode,
         originalDescriptor,
         liftWarning,
+        outputKind: useStudio.getState().outputKind,
       },
     });
     markSaved(saved.id);
@@ -75,7 +76,7 @@ export function PolicyLibraryButton() {
   }
 
   function onLoad(p: SavedPolicy) {
-    loadSnapshot({ ...p.snapshot, policyName: p.name }, { id: p.id });
+    loadSnapshot({ ...p.snapshot, policyName: p.name }, { id: p.id, checksum: p.checksum });
     setOpen(false);
     toast.success(t("library.loaded"));
   }

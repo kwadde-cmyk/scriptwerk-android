@@ -12,7 +12,7 @@ import {
   wrapDescriptor,
 } from "./compile.ts";
 import { explainPolicy } from "./explain.ts";
-import { decodeLibrary, encodeLibrary, peekChecksum, policyIsDirty, policySig, type SavedPolicy } from "../policy-library.ts";
+import { decodeLibrary, encodeLibrary, inferSavedOutputKind, peekChecksum, policyIsDirty, policySig, type SavedPolicy } from "../policy-library.ts";
 import { electrumHostAllowed, hostIsLocal, parseElectrumUrl, scriptPubKeyFromAddress, scripthashForAddress } from "../electrum.ts";
 import {
   applyKeyMaterial,
@@ -78,6 +78,11 @@ import {
   policyByteLengths,
   utf8ByteLength,
 } from "./policy-length.ts";
+import {
+  LEDGER_NANO_S_PARSED_LIMIT,
+  analyzeLedgerPolicy,
+  ledgerIncorrectDataKey,
+} from "./ledger-policy.ts";
 import { expandDescriptorSpots } from "../../../scripts/electrum-proxy.mjs";
 import {
   assertImportableText,
@@ -1946,6 +1951,108 @@ describe("policy template byte length", () => {
     assert.ok(lengths.descriptorBytes > LEDGER_NANO_S_TEMPLATE_LIMIT);
     assert.notEqual(lengths.descriptorBytes, lengths.templateBytes);
     assert.ok((lengths.bsmsBytes ?? 0) > lengths.descriptorBytes);
+  });
+
+  it("flags the 3-leaf Taproot policy as over the Nano S 320-byte parsed limit", () => {
+    const node = parseAny(USER_MS).node;
+    const policy = compileBip388(node, mainKeys, "Vault", true, "taproot");
+    const analysis = analyzeLedgerPolicy(policy.policy.template);
+    assert.equal(analysis.taproot, true);
+    assert.equal(analysis.templateBytes, 212);
+    assert.ok((analysis.parsedBytes ?? 0) > LEDGER_NANO_S_PARSED_LIMIT);
+    assert.ok((analysis.parseDepth ?? 0) <= 10);
+    assert.ok((analysis.tapTreeDepth ?? 0) <= 4);
+    assert.equal(ledgerIncorrectDataKey(policy.policy.template), "hw.err.6a80.templateS");
+    assert.equal(ledgerIncorrectDataKey(policy.policy.template).includes("sortedmulti"), false);
+  });
+
+  it("does not use the SegWit sortedmulti hint for a Taproot 0x6a80", () => {
+    const keyPath = compileBip388(parseAny("pkh(A)").node, mainKeys, "S", false, "taproot");
+    assert.equal(ledgerIncorrectDataKey(keyPath.policy.template), "hw.err.6a80.taproot");
+    const under192 =
+      "tr(@0/**,{{and_v(v:and_v(v:pkh(@1/<4;5>/*),pkh(@2/<4;5>/*)),older(1000)),and_v(v:and_v(v:pkh(@1/<2;3>/*),pkh(@2/<2;3>/*)),older(144))},thresh(2,pkh(@1/**),a:pkh(@2/**),a:pkh(@3/**))})";
+    const analysis = analyzeLedgerPolicy(under192);
+    assert.equal(analysis.templateBytes, 183);
+    assert.equal(analysis.hits.includes("template-s"), false);
+    assert.equal(ledgerIncorrectDataKey(under192).startsWith("hw.err.6a80."), true);
+    assert.notEqual(ledgerIncorrectDataKey(under192), "hw.err.6a80.segwit");
+    const wsh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 2, keys: ["A", "B"] }]).root, mainKeys);
+    assert.equal(ledgerIncorrectDataKey(wsh.policy.template), "hw.err.6a80.segwit");
+  });
+});
+
+describe("saved policy output kind", () => {
+  const keys = ["A", "B", "C"].map((name, i) => ({
+    ...emptyKey(name),
+    xpub: BIP32.fromSeed(new Uint8Array(64).fill(i + 11)).derivePath("m/86'/0'/0'").neutered().toBase58(),
+    fingerprint: ["deadbeef", "cafebabe", "baddcafe"][i]!,
+    derivation: "86'/0'/0'",
+  }));
+  const stages = [
+    { id: "s0", delay: 0, k: 2, keys: ["A", "B", "C"], hash: true },
+    { id: "s1", delay: 144, k: 1, keys: ["A"], hash: true },
+  ];
+
+  it("restores Taproot from outputKind, checksum, or 86' keys when loading an older save", () => {
+    const root = compileStages(stages, true).root;
+    const tap = compileDescriptor(root, keys, true, "taproot");
+    const seg = compileDescriptor(root, keys, true, "segwit");
+    assert.match(tap.descriptor, /^tr\(/);
+    assert.match(seg.descriptor, /^wsh\(/);
+    assert.equal(
+      inferSavedOutputKind({ outputKind: "taproot", root, keys, stages, reuseKeys: true, nesting: "late" }),
+      "taproot",
+    );
+    assert.equal(
+      inferSavedOutputKind({ outputKind: "segwit", root, keys, stages, reuseKeys: true, nesting: "late" }),
+      "segwit",
+    );
+    assert.equal(
+      inferSavedOutputKind(
+        { originalDescriptor: tap.descriptor, root, keys, stages, reuseKeys: true, nesting: "late" },
+        peekChecksum(tap.descriptor),
+      ),
+      "taproot",
+    );
+    assert.equal(
+      inferSavedOutputKind({ root, keys, stages, reuseKeys: true, nesting: "late" }, peekChecksum(tap.descriptor)),
+      "taproot",
+    );
+    assert.equal(
+      inferSavedOutputKind({ root, keys, stages, reuseKeys: true, nesting: "late" }, peekChecksum(seg.descriptor)),
+      "segwit",
+    );
+    const saved: SavedPolicy = {
+      id: "pol_tap",
+      name: "Tap",
+      savedAt: 1,
+      checksum: peekChecksum(tap.descriptor),
+      network: "mainnet",
+      snapshot: {
+        keys,
+        root,
+        stages,
+        network: "mainnet",
+        reuseKeys: true,
+        nesting: "late",
+        mode: "easy",
+        outputKind: "taproot",
+        maxOlder: 65534,
+        policyName: "Tap",
+      },
+    };
+    const back = decodeLibrary(encodeLibrary([saved]));
+    assert.equal(back[0]!.snapshot.outputKind, "taproot");
+    const json = formatScriptwerkJson({
+      name: "Tap",
+      miniscript: tap.miniscript,
+      descriptor: tap.descriptor,
+      keys,
+      reuseKeys: true,
+      network: "mainnet",
+      outputKind: "taproot",
+    });
+    assert.equal(parseScriptwerkBundle(json)?.outputKind, "taproot");
   });
 });
 

@@ -25,7 +25,6 @@ import { RecoverySheetButton } from "@/components/recovery-sheet";
 import { HardwareButton } from "@/components/hardware-usb";
 import { NodeButton } from "@/components/node-rpc";
 import { ScriptHighlight } from "@/components/script-view";
-import { PolicyByteMeter } from "@/components/policy-byte-meter";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tip } from "@/components/ui/tooltip";
 import { useHardware } from "@/store/hardware";
@@ -68,7 +67,6 @@ export function ImportExportBar() {
     () => (exportOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind) : null),
     [exportOpen, root, keys, walletName, reuseKeys, outputKind],
   );
-  const template = bip?.ok ? bip.policy.template : null;
 
   function download(filename: string, body: string) {
     const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
@@ -102,6 +100,7 @@ export function ImportExportBar() {
         policyMode,
         originalDescriptor,
         liftWarning,
+        outputKind,
         labels,
       }),
     );
@@ -270,9 +269,6 @@ export function ImportExportBar() {
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="descriptor" className="space-y-3">
-                {descriptor ? (
-                  <PolicyByteMeter descriptor={descriptor} bsms={bsms} template={template} frozen={frozen} />
-                ) : null}
                 <QrPreview value={descriptor} label="Descriptor" />
                 <CopyText value={descriptor} />
               </TabsContent>
@@ -305,15 +301,6 @@ export function ImportExportBar() {
                 />
               </TabsContent>
               <TabsContent value="bsms" className="space-y-3">
-                {bsms ? (
-                  <PolicyByteMeter
-                    descriptor={descriptor}
-                    bsms={bsms}
-                    template={template}
-                    frozen={frozen}
-                    showBsms
-                  />
-                ) : null}
                 <QrPreview value={bsms} label="BSMS" />
                 <CopyText value={bsms} />
               </TabsContent>
