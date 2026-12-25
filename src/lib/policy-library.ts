@@ -56,8 +56,10 @@ export function inferSavedOutputKind(
   }
   if (want) {
     for (const root of roots) {
-      const tap = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "taproot");
-      if (tap.ok && peekChecksum(tap.descriptor) === want) return "taproot";
+      const tapCompact = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "taproot", "multi_a");
+      if (tapCompact.ok && peekChecksum(tapCompact.descriptor) === want) return "taproot";
+      const tapPkh = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "taproot", "pkh");
+      if (tapPkh.ok && peekChecksum(tapPkh.descriptor) === want) return "taproot";
       const seg = compileDescriptor(root, snap.keys ?? [], Boolean(snap.reuseKeys), "segwit");
       if (seg.ok && peekChecksum(seg.descriptor) === want) return "segwit";
     }

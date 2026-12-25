@@ -172,12 +172,12 @@ export function classifyImportedPolicy(opts: {
       liftWarning: incomplete ?? "empty",
       reuseKeys: preferReuse,
       nesting,
-      taprootKeys: "pkh",
+      taprootKeys: /\b(?:sorted)?multi_a\(/.test(originalDescriptor) ? "multi_a" : "pkh",
     };
   }
 
   const outputKind = isTaprootDescriptor(opts.source) ? "taproot" : "segwit";
-  const tapModes: Array<"pkh" | "multi_a"> = outputKind === "taproot" ? ["multi_a", "pkh"] : ["pkh"];
+  const tapModes: Array<"pkh" | "multi_a"> = outputKind === "taproot" ? ["multi_a", "pkh"] : ["multi_a"];
   for (const reuse of [preferReuse, !preferReuse]) {
     for (const taprootKeys of tapModes) {
       const rebuilt = compileDescriptor(
@@ -194,7 +194,12 @@ export function classifyImportedPolicy(opts: {
           originalDescriptor: "",
           reuseKeys: reuse,
           nesting,
-          taprootKeys,
+          taprootKeys:
+            outputKind === "taproot"
+              ? taprootKeys
+              : opts.stages.some((s) => s.hash) || /\bpkh\(/.test(originalDescriptor)
+                ? "pkh"
+                : "multi_a",
         };
       }
     }
@@ -207,7 +212,14 @@ export function classifyImportedPolicy(opts: {
     liftWarning: "recompile",
     reuseKeys: preferReuse,
     nesting,
-    taprootKeys: /\b(?:sorted)?multi_a\(/.test(originalDescriptor) ? "multi_a" : "pkh",
+    taprootKeys:
+      outputKind === "taproot"
+        ? /\b(?:sorted)?multi_a\(/.test(originalDescriptor)
+          ? "multi_a"
+          : "pkh"
+        : opts.stages.some((s) => s.hash) || /\bpkh\(/.test(originalDescriptor)
+          ? "pkh"
+          : "multi_a",
   };
 }
 

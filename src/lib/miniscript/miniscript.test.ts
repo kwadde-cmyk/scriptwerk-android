@@ -12,7 +12,7 @@ import {
   wrapDescriptor,
 } from "./compile.ts";
 import { explainPolicy } from "./explain.ts";
-import { decodeLibrary, encodeLibrary, inferSavedOutputKind, peekChecksum, policyIsDirty, policySig, type SavedPolicy } from "../policy-library.ts";
+import { decodeLibrary, encodeLibrary, inferSavedOutputKind, inferSavedTaprootKeys, peekChecksum, policyIsDirty, policySig, type SavedPolicy } from "../policy-library.ts";
 import { electrumHostAllowed, hostIsLocal, parseElectrumUrl, scriptPubKeyFromAddress, scripthashForAddress } from "../electrum.ts";
 import {
   applyKeyMaterial,
@@ -90,7 +90,8 @@ import {
   compiledForStudio,
   descriptorsEquivalent,
 } from "./policy-mode.ts";
-import { defaultAccountPath, formatOrigin, normalizeHwPath, pathToDerivation } from "../hw/types.ts";
+import { defaultAccountPath, formatOrigin, hwErrorMessage, normalizeHwPath, pathToDerivation } from "../hw/types.ts";
+import { t } from "../i18n.ts";
 import {
   allRequestedMatch,
   alignLedgerOrigin,
@@ -2180,4 +2181,173 @@ describe("coin spendability", () => {
     assert.equal(hit.state, "unknown");
   });
 });
+
+describe("compact defaults and pkh fallback", () => {
+  const keys = ["A", "B", "C"].map((name, i) => ({
+    ...emptyKey(name),
+    xpub: BIP32.fromSeed(new Uint8Array(64).fill(i + 31)).derivePath("m/48'/0'/0'/2'").neutered().toBase58(),
+    fingerprint: ["deadbeef", "cafebabe", "baddcafe"][i]!,
+    derivation: "48'/0'/0'/2'",
+  }));
+  const compactStages = [{ id: "s0", delay: 0, k: 2, keys: ["A", "B", "C"] }];
+  const pkhStages = [{ id: "s0", delay: 0, k: 2, keys: ["A", "B", "C"], hash: true }];
+
+  it("compiles Taproot multi_a and SegWit multi/pk as the compact default", () => {
+    const compactRoot = compileStages(compactStages, false).root;
+    const tap = compileDescriptor(compactRoot, keys, false, "taproot", "multi_a");
+    const seg = compileDescriptor(compactRoot, keys, false, "segwit");
+    assert.match(tap.miniscript, /multi_a\(/);
+    assert.equal(tap.miniscript.includes("pkh("), false);
+    assert.match(tap.descriptor, /^tr\(/);
+    assert.match(seg.miniscript, /multi\(/);
+    assert.equal(seg.miniscript.includes("pkh("), false);
+    assert.match(seg.descriptor, /^wsh\(/);
+    const studioTap = compiledForStudio({
+      root: compactRoot,
+      keys,
+      reuseKeys: false,
+      outputKind: "taproot",
+      taprootKeys: "multi_a",
+    });
+    assert.equal(studioTap?.ok, true);
+    assert.match(studioTap!.miniscript, /multi_a\(/);
+    const studioSeg = compiledForStudio({
+      root: compactRoot,
+      keys,
+      reuseKeys: false,
+      outputKind: "segwit",
+      taprootKeys: "multi_a",
+    });
+    assert.match(studioSeg!.miniscript, /multi\(/);
+    const keyPath = compileDescriptor(parseAny("pk(A)").node, keys, false, "taproot", "multi_a");
+    assert.match(keyPath.descriptor, /^tr\(/);
+    assert.equal(parseAny(keyPath.descriptor).wrapper, "tr");
+    const wpkh = compileDescriptor(parseAny("pk(A)").node, keys, false, "segwit");
+    assert.match(wpkh.descriptor, /^wpkh\(/);
+  });
+
+  it("compiles the Expert pkh fallback for Taproot and SegWit and changes addresses", () => {
+    const compactRoot = compileStages(compactStages, false).root;
+    const pkhRoot = compileStages(pkhStages, false).root;
+    const tapCompact = compileDescriptor(compactRoot, keys, false, "taproot", "multi_a");
+    const tapPkh = compileDescriptor(compactRoot, keys, false, "taproot", "pkh");
+    const segCompact = compileDescriptor(compactRoot, keys, false, "segwit");
+    const segPkh = compileDescriptor(pkhRoot, keys, false, "segwit");
+    assert.match(tapPkh.miniscript, /pkh\(/);
+    assert.equal(tapPkh.miniscript.includes("multi_a("), false);
+    assert.match(segPkh.miniscript, /pkh\(/);
+    assert.equal(segPkh.miniscript.includes("multi("), false);
+    assert.notEqual(tapCompact.descriptor, tapPkh.descriptor);
+    assert.notEqual(segCompact.descriptor, segPkh.descriptor);
+    const tapStudio = compiledForStudio({
+      root: compactRoot,
+      keys,
+      reuseKeys: false,
+      outputKind: "taproot",
+      taprootKeys: "pkh",
+    });
+    assert.match(tapStudio!.miniscript, /pkh\(/);
+  });
+
+  it("keeps saved and imported pkh Taproot and SegWit addresses unchanged", () => {
+    const pkhRoot = compileStages(pkhStages, false).root;
+    const compactRoot = compileStages(compactStages, false).root;
+    const tapPkh = compileDescriptor(pkhRoot, keys, false, "taproot", "pkh");
+    const tapCompact = compileDescriptor(compactRoot, keys, false, "taproot", "multi_a");
+    const segPkh = compileDescriptor(pkhRoot, keys, false, "segwit");
+    const tapAddr = deriveAddressesLocal(tapPkh.descriptor.replaceAll("/<0;1>/*", "/0/*"), 0, 0)[0];
+    const segAddr = deriveAddressesLocal(segPkh.descriptor.replaceAll("/<0;1>/*", "/0/*"), 0, 0)[0];
+    assert.equal(
+      inferSavedTaprootKeys({ taprootKeys: "pkh", root: pkhRoot, keys, stages: pkhStages, reuseKeys: false, nesting: "late" }),
+      "pkh",
+    );
+    assert.equal(
+      inferSavedTaprootKeys(
+        { originalDescriptor: tapPkh.descriptor, root: pkhRoot, keys, stages: pkhStages, reuseKeys: false, nesting: "late" },
+        peekChecksum(tapPkh.descriptor),
+      ),
+      "pkh",
+    );
+    assert.equal(
+      inferSavedTaprootKeys(
+        { root: compactRoot, keys, stages: compactStages, reuseKeys: false, nesting: "late" },
+        peekChecksum(tapCompact.descriptor),
+      ),
+      "multi_a",
+    );
+    assert.equal(
+      inferSavedOutputKind({ root: compactRoot, keys, stages: compactStages, reuseKeys: false, nesting: "late" }, peekChecksum(tapCompact.descriptor)),
+      "taproot",
+    );
+    const restoredTap = compileDescriptor(pkhRoot, keys, false, "taproot", "pkh");
+    const restoredSeg = compileDescriptor(pkhRoot, keys, false, "segwit");
+    assert.equal(restoredTap.descriptor, tapPkh.descriptor);
+    assert.equal(restoredSeg.descriptor, segPkh.descriptor);
+    assert.equal(deriveAddressesLocal(restoredTap.descriptor.replaceAll("/<0;1>/*", "/0/*"), 0, 0)[0], tapAddr);
+    assert.equal(deriveAddressesLocal(restoredSeg.descriptor.replaceAll("/<0;1>/*", "/0/*"), 0, 0)[0], segAddr);
+
+    const tapParsed = parseAny(tapPkh.descriptor);
+    const tapClassified = classifyImportedPolicy({
+      root: tapParsed.node,
+      stages: inferStages(tapParsed.node),
+      keys,
+      source: tapPkh.descriptor,
+    });
+    assert.equal(tapClassified.taprootKeys, "pkh");
+    const tapRebuilt = compileDescriptor(
+      compileStages(tapClassified.stages, tapClassified.reuseKeys, tapClassified.nesting).root,
+      keys,
+      tapClassified.reuseKeys,
+      "taproot",
+      tapClassified.taprootKeys,
+    );
+    assert.equal(descriptorsEquivalent(tapPkh.descriptor, tapRebuilt.descriptor), true);
+
+    const tapMultiParsed = parseAny(tapCompact.descriptor);
+    const tapMultiClassified = classifyImportedPolicy({
+      root: tapMultiParsed.node,
+      stages: inferStages(tapMultiParsed.node),
+      keys,
+      source: tapCompact.descriptor,
+    });
+    assert.equal(tapMultiClassified.taprootKeys, "multi_a");
+
+    const segParsed = parseAny(segPkh.descriptor);
+    const segClassified = classifyImportedPolicy({
+      root: segParsed.node,
+      stages: inferStages(segParsed.node),
+      keys,
+      source: segPkh.descriptor,
+    });
+    assert.equal(segClassified.mode, "stages");
+    assert.equal(segClassified.taprootKeys, "pkh");
+    const segRebuilt = compileDescriptor(
+      compileStages(segClassified.stages, segClassified.reuseKeys, segClassified.nesting).root,
+      keys,
+      segClassified.reuseKeys,
+      "segwit",
+    );
+    assert.equal(descriptorsEquivalent(segPkh.descriptor, segRebuilt.descriptor), true);
+    assert.equal(
+      deriveAddressesLocal(segRebuilt.descriptor.replaceAll("/<0;1>/*", "/0/*"), 0, 0)[0],
+      segAddr,
+    );
+  });
+});
+
+describe("Ledger 0x6a82 mapping", () => {
+  it("maps 0x6a82 to SW_NOT_SUPPORTED and points at duplicate xpub derivations", () => {
+    assert.equal(hwErrorMessage({ statusCode: 0x6a82, message: "0x6a82" }), "hw.err.6a82");
+    assert.equal(hwErrorMessage({ message: "FILE_NOT_FOUND" }), "hw.err.6a82");
+    for (const locale of ["en", "de"] as const) {
+      const msg = t(locale, "hw.err.6a82");
+      assert.match(msg, /0x6a82/);
+      assert.match(msg, /SW_NOT_SUPPORTED/);
+      assert.match(msg, /xpub/i);
+      assert.match(msg, /Key-Reuse|Key reuse/i);
+      assert.equal(/Bitcoin-App 2\.1\+|Bitcoin app 2\.1\+/i.test(msg), true);
+    }
+  });
+});
+
 

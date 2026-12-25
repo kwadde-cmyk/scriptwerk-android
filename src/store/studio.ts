@@ -99,27 +99,43 @@ export function isOutputKind(v: unknown): v is OutputKind {
   return v === "segwit" || v === "taproot";
 }
 
-function looksExpert(s: { reuseKeys: boolean; nesting: Nesting; stages: Stage[]; maxOlder?: MaxOlder }): boolean {
+function looksExpert(s: {
+  reuseKeys: boolean;
+  nesting: Nesting;
+  stages: Stage[];
+  maxOlder?: MaxOlder;
+  taprootKeys?: "pkh" | "multi_a";
+}): boolean {
   return (
     s.reuseKeys ||
     s.nesting === "early" ||
     s.maxOlder === 65535 ||
+    s.taprootKeys === "pkh" ||
     s.stages.some((st) => st.hash || st.andv || st.sorted || (st.required?.length ?? 0) > 0 || st.delay >= 65535)
   );
 }
 
-function easyStages(stages: Stage[], taproot = false, compact = false): Stage[] {
+function easyStages(stages: Stage[]): Stage[] {
   return stages.map((s) => ({
     ...s,
-    hash: taproot ? !compact : false,
+    hash: false,
     andv: false,
     sorted: false,
     delay: s.lock === "after" ? s.delay : Math.min(s.delay, 65534),
   }));
 }
 
-function taprootStageHash(taproot: boolean, compact: boolean): boolean {
-  return taproot && !compact;
+function pkhFallbackStages(stages: Stage[], pkh: boolean): Stage[] {
+  return stages.map((s) => ({
+    ...s,
+    hash: pkh,
+    sorted: pkh ? false : s.sorted,
+    andv: pkh ? false : s.andv,
+  }));
+}
+
+function inferSegwitPkh(stages: Stage[]): "pkh" | "multi_a" {
+  return stages.some((s) => s.hash) ? "pkh" : "multi_a";
 }
 
 interface StudioState {
@@ -152,6 +168,7 @@ interface StudioState {
   setMode: (mode: StudioMode) => void;
   setOutputKind: (kind: OutputKind) => void;
   setTaprootKeys: (keys: "pkh" | "multi_a") => void;
+  setPkhFallback: (on: boolean) => void;
   setMaxOlder: (n: MaxOlder) => void;
   setLocale: (locale: Locale) => void;
   setAmountUnit: (unit: AmountUnit) => void;
@@ -434,15 +451,12 @@ export const useStudio = create<StudioState>()(
         if (!isOutputKind(outputKind)) return;
         const cur = get();
         if (!policyIsFrozen(cur.policyMode)) {
-          const compact = outputKind === "taproot" && cur.taprootKeys === "multi_a";
-          const stages = cur.stages.map((s) => ({
-            ...s,
-            hash: taprootStageHash(outputKind === "taproot", compact),
-            sorted: false,
-            andv: false,
-          }));
+          const pkh = cur.taprootKeys === "pkh" || cur.stages.some((s) => s.hash);
+          const taprootKeys = pkh ? "pkh" : "multi_a";
+          const stages = pkhFallbackStages(cur.stages, pkh).map((s) => ({ ...s, sorted: false, andv: false }));
           mutate({
             outputKind,
+            taprootKeys,
             ...(stages.length
               ? applyStageTree(stages, cur.keys, cur.network, cur.reuseKeys, cur.nesting)
               : { stages }),
@@ -453,17 +467,16 @@ export const useStudio = create<StudioState>()(
       },
       setTaprootKeys: (taprootKeys) => {
         if (taprootKeys !== "pkh" && taprootKeys !== "multi_a") return;
+        get().setPkhFallback(taprootKeys === "pkh");
+      },
+      setPkhFallback: (on) => {
         const cur = get();
-        if (policyIsFrozen(cur.policyMode) || cur.outputKind !== "taproot") {
+        const taprootKeys = on ? "pkh" : "multi_a";
+        if (policyIsFrozen(cur.policyMode)) {
           mutate({ taprootKeys });
           return;
         }
-        const stages = cur.stages.map((s) => ({
-          ...s,
-          hash: taprootStageHash(true, taprootKeys === "multi_a"),
-          sorted: false,
-          andv: false,
-        }));
+        const stages = pkhFallbackStages(cur.stages, on);
         mutate({
           taprootKeys,
           ...(stages.length
@@ -477,6 +490,7 @@ export const useStudio = create<StudioState>()(
           return;
         }
         const cur = get();
+        if (cur.mode === "easy") return;
         if (policyIsFrozen(cur.policyMode)) {
           mutate({ mode: "easy", reuseKeys: cur.reuseKeys, nesting: cur.nesting, maxOlder: cur.maxOlder });
           return;
@@ -487,17 +501,12 @@ export const useStudio = create<StudioState>()(
             mode: "easy",
             reuseKeys: false,
             maxOlder: 65534,
-            ...applyStageTree(
-              easyStages(stages, cur.outputKind === "taproot", cur.taprootKeys === "multi_a"),
-              keys,
-              network,
-              false,
-              "late",
-            ),
+            taprootKeys: "multi_a",
+            ...applyStageTree(easyStages(stages), keys, network, false, "late"),
           });
           return;
         }
-        mutate({ mode: "easy", reuseKeys: false, nesting: "late", maxOlder: 65534 });
+        mutate({ mode: "easy", reuseKeys: false, nesting: "late", maxOlder: 65534, taprootKeys: "multi_a" });
       },
       setMaxOlder: (n) => {
         const maxOlder = n === 65535 ? 65535 : 65534;
@@ -558,20 +567,24 @@ export const useStudio = create<StudioState>()(
         const policyMode = isPolicyMode(snap.policyMode) ? snap.policyMode : "stages";
         const savedId = meta?.id?.trim() || null;
         const outputKind = inferSavedOutputKind(snap, meta?.checksum);
-        const taprootKeys = inferSavedTaprootKeys(snap, meta?.checksum);
-        const stages = policyMode === "raw" ? [] : (snap.stages ?? []);
+        const savedStages = policyMode === "raw" ? [] : (snap.stages ?? []);
+        const taprootKeys =
+          outputKind === "taproot"
+            ? inferSavedTaprootKeys(snap, meta?.checksum)
+            : inferSegwitPkh(savedStages);
+        const stages =
+          outputKind === "taproot"
+            ? savedStages.map((s) => ({
+                ...s,
+                hash: taprootKeys === "pkh",
+                sorted: false,
+                andv: false,
+              }))
+            : savedStages;
         mutate({
           keys: (snap.keys ?? []).map(normalizeKeyEntry),
           root: snap.root,
-          stages:
-            outputKind === "taproot"
-              ? stages.map((s) => ({
-                  ...s,
-                  hash: taprootStageHash(true, taprootKeys === "multi_a"),
-                  sorted: false,
-                  andv: false,
-                }))
-              : stages,
+          stages,
           network: "mainnet",
           reuseKeys: Boolean(snap.reuseKeys),
           nesting: snap.nesting === "early" ? "early" : "late",
@@ -1026,6 +1039,7 @@ export const useStudio = create<StudioState>()(
           policyName: "",
           savedId: null,
           cleanSig: "",
+          taprootKeys: "multi_a",
           ...applyStageTree(defaultStages(), [], get().network, get().reuseKeys, get().nesting),
         }),
       rebuildAsStages: () => {
@@ -1104,7 +1118,9 @@ export const useStudio = create<StudioState>()(
           reuseKeys: next.reuseKeys,
           nesting: next.nesting,
         });
-        if (p.taprootKeys === "multi_a" || p.taprootKeys === "pkh") {
+        if (next.outputKind === "segwit") {
+          next.taprootKeys = inferSegwitPkh(next.stages);
+        } else if (p.taprootKeys === "multi_a" || p.taprootKeys === "pkh") {
           next.taprootKeys = p.taprootKeys;
         } else if (p.outputKind || (p.stages && p.stages.length) || p.root) {
           next.taprootKeys = inferSavedTaprootKeys({

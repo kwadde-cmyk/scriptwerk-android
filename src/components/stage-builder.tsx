@@ -43,10 +43,9 @@ export function StageBuilder() {
   }
 
   function addStage() {
-    const taproot = useStudio.getState().outputKind === "taproot";
-    const compact = taproot && useStudio.getState().taprootKeys === "multi_a";
+    const pkh = useStudio.getState().taprootKeys === "pkh" || stages.some((s) => s.hash);
     if (!stages.length) {
-      setStages(defaultStages().map((s) => (taproot ? { ...s, hash: !compact } : s)));
+      setStages(defaultStages().map((s) => ({ ...s, hash: pkh })));
       return;
     }
     const spec = nextStageSpec(stages, maxOlder, tip);
@@ -58,7 +57,7 @@ export function StageBuilder() {
         lock: spec.lock === "after" ? "after" : undefined,
         k: 1,
         keys: [],
-        hash: taproot ? !compact : undefined,
+        hash: pkh,
       },
     ]);
   }
@@ -68,7 +67,6 @@ export function StageBuilder() {
       <div className="px-4 pt-4 pb-2">
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("stages.title")}</p>
         <p className="mt-1 text-xs text-pretty text-fg-muted">{t(expert ? "stages.blurb" : "stages.blurbEasy")}</p>
-        <TaprootHint />
         {frozen ? <PolicyStatusBanner className="mt-3" /> : null}
       </div>
       <ScrollArea className="min-h-0 flex-1 px-3 pb-4">
@@ -114,43 +112,46 @@ export function StageBuilder() {
   );
 }
 
-function TaprootHint() {
+function PkhFallbackToggle() {
   const { t } = useT();
   const kind = useStudio((s) => s.outputKind);
   const taprootKeys = useStudio((s) => s.taprootKeys);
-  const setTaprootKeys = useStudio((s) => s.setTaprootKeys);
+  const stages = useStudio((s) => s.stages);
+  const setPkhFallback = useStudio((s) => s.setPkhFallback);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
-  if (kind !== "taproot" || frozen) return null;
+  const pkhOn = kind === "taproot" ? taprootKeys === "pkh" : stages.some((s) => s.hash);
   return (
-    <div className="mt-2 space-y-1.5">
-      <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("output.taprootKeys")}</p>
-      <div className="flex flex-wrap gap-1.5">
+    <div>
+      <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("output.pkhFallback")}</p>
+      <p className="mt-0.5 text-2xs text-pretty text-fg-muted">{t("output.pkhFallbackHint")}</p>
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
         <button
           type="button"
-          aria-pressed={taprootKeys === "multi_a"}
-          onClick={() => setTaprootKeys("multi_a")}
+          aria-pressed={!pkhOn}
+          disabled={frozen}
+          onClick={() => setPkhFallback(false)}
           className={
-            taprootKeys === "multi_a"
+            !pkhOn
               ? "h-9 rounded-full bg-primary px-3 text-xs text-primary-foreground"
               : "h-9 rounded-full border border-border px-3 text-xs text-fg-muted hover:bg-muted hover:text-fg"
           }
         >
-          {t("output.taprootCompact")}
+          {t(kind === "taproot" ? "output.compactTaproot" : "output.compactSegwit")}
         </button>
         <button
           type="button"
-          aria-pressed={taprootKeys === "pkh"}
-          onClick={() => setTaprootKeys("pkh")}
+          aria-pressed={pkhOn}
+          disabled={frozen}
+          onClick={() => setPkhFallback(true)}
           className={
-            taprootKeys === "pkh"
+            pkhOn
               ? "h-9 rounded-full bg-primary px-3 text-xs text-primary-foreground"
               : "h-9 rounded-full border border-border px-3 text-xs text-fg-muted hover:bg-muted hover:text-fg"
           }
         >
-          {t("output.taprootPkh")}
+          {t("output.pkhFallbackOn")}
         </button>
       </div>
-      <p className="text-2xs text-pretty text-fg-muted">{t("output.taprootHint")}</p>
     </div>
   );
 }
@@ -165,6 +166,7 @@ export function ExpertPolicySettings() {
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
   return (
     <div className="space-y-3">
+      <PkhFallbackToggle />
       <div>
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("stages.maxOlder")}</p>
         <p className="mt-0.5 text-2xs text-pretty text-fg-muted">{t("stages.maxOlderHint")}</p>
