@@ -69,6 +69,15 @@ import {
   walletPolicyToDescriptor,
 } from "./bip388.ts";
 import { isNumsXpub, numsXpub, TAPROOT_NUMS_HEX } from "./nums.ts";
+import {
+  LEDGER_NANO_S_TEMPLATE_LIMIT,
+  LEDGER_NANO_SP_TEMPLATE_LIMIT,
+  ledgerPolicyTemplate,
+  ledgerTemplateByteLength,
+  ledgerTemplateFit,
+  policyByteLengths,
+  utf8ByteLength,
+} from "./policy-length.ts";
 import { expandDescriptorSpots } from "../../../scripts/electrum-proxy.mjs";
 import {
   assertImportableText,
@@ -1882,6 +1891,61 @@ describe("taproot BIP-388 Ledger policy", () => {
     assert.equal(wpkh.policy.template, "wpkh(@0/**)");
     const wsh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 2, keys: ["A", "B"] }]).root, mainKeys);
     assert.equal(wsh.policy.template, "wsh(multi(2,@0/**,@1/**))");
+  });
+});
+
+describe("policy template byte length", () => {
+  const USER_MS =
+    "or_i(and_v(v:thresh(2,pkh(B1),a:pkh(C1),a:pkh(D1)),older(65534)),or_i(and_v(v:thresh(2,pkh(A1),a:pkh(D)),older(60000)),and_v(v:pkh(A),thresh(1,pkh(B),a:pkh(C)))))";
+  const fps = ["deadbeef", "cafebabe", "baddcafe", "aabbccdd"];
+  const mainKeys = ["A", "B", "C", "D"].map((name, i) => ({
+    ...emptyKey(name),
+    xpub: BIP32.fromSeed(new Uint8Array(64).fill(i + 1)).derivePath("m/86'/0'/0'").neutered().toBase58(),
+    fingerprint: fps[i]!,
+    derivation: "86'/0'/0'",
+  }));
+
+  it("counts UTF-8 bytes, not JavaScript string length", () => {
+    assert.equal(utf8ByteLength("wpkh(@0/**)"), 11);
+    assert.equal(utf8ByteLength("ä"), 2);
+    assert.equal("ä".length, 1);
+    assert.equal(utf8ByteLength(""), 0);
+  });
+
+  it("measures the Ledger-ready BIP-388 template, including SegWit sortedmulti rewrite", () => {
+    const wsh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 2, keys: ["A", "B"] }]).root, mainKeys);
+    assert.equal(wsh.policy.template, "wsh(multi(2,@0/**,@1/**))");
+    assert.equal(ledgerPolicyTemplate(wsh.policy.template), "wsh(sortedmulti(2,@0/**,@1/**))");
+    assert.equal(ledgerTemplateByteLength(wsh.policy.template), utf8ByteLength("wsh(sortedmulti(2,@0/**,@1/**))"));
+    assert.equal(ledgerTemplateByteLength(wsh.policy.template), 31);
+    const wpkh = compileBip388(compileStages([{ id: "s1", delay: 0, k: 1, keys: ["A"] }]).root, mainKeys);
+    assert.equal(ledgerTemplateByteLength(wpkh.policy.template), 11);
+    const keyPath = compileBip388(parseAny("pkh(A)").node, mainKeys, "S", false, "taproot");
+    assert.equal(ledgerTemplateByteLength(keyPath.policy.template), 9);
+  });
+
+  it("flags the reported 3-leaf Taproot template as over the Nano S 192-byte cap", () => {
+    const node = parseAny(USER_MS).node;
+    const compiled = compileDescriptor(node, mainKeys, true, "taproot");
+    const policy = compileBip388(node, mainKeys, "Vault", true, "taproot");
+    const ledger = toLedgerPolicy(policy.policy);
+    const lengths = policyByteLengths({
+      descriptor: compiled.descriptor,
+      bsms: bsmsRecord(compiled.descriptor),
+      template: policy.policy.template,
+    });
+    assert.equal(ledger.template, ledgerPolicyTemplate(policy.policy.template));
+    assert.equal(lengths.templateBytes, 212);
+    assert.equal(lengths.templateBytes, utf8ByteLength(ledger.template));
+    assert.equal(lengths.fit, "over-nano-s");
+    assert.equal(ledgerTemplateFit(192), "ok");
+    assert.equal(ledgerTemplateFit(193), "over-nano-s");
+    assert.equal(ledgerTemplateFit(LEDGER_NANO_S_TEMPLATE_LIMIT), "ok");
+    assert.equal(ledgerTemplateFit(LEDGER_NANO_SP_TEMPLATE_LIMIT), "over-nano-s");
+    assert.equal(ledgerTemplateFit(LEDGER_NANO_SP_TEMPLATE_LIMIT + 1), "over-nano-sp");
+    assert.ok(lengths.descriptorBytes > LEDGER_NANO_S_TEMPLATE_LIMIT);
+    assert.notEqual(lengths.descriptorBytes, lengths.templateBytes);
+    assert.ok((lengths.bsmsBytes ?? 0) > lengths.descriptorBytes);
   });
 });
 
