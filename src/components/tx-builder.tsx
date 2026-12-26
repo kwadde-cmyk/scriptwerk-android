@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QrCode, Trash2 } from "lucide-react";
 import { addressFromScan, addedSignaturePubkeys, btcToSats, buildPsbt, estimateVbytes, expandSpots, extractSignedTx, feeFromRate, mergePsbtSignatures, planPayments, samePsbtTransaction, satsFromDecimal, satsToDecimal, witnessScriptBytes, type ScriptSpot } from "@/lib/tx/psbt";
-import { signatureReport } from "@/lib/tx/sigs";
+import { broadcastReady, signatureReport } from "@/lib/tx/sigs";
 import { type UtxoHit, type WatchAddr } from "@/lib/hw/address-check";
 import { AmountInline } from "@/components/amount";
 import { Tip } from "@/components/ui/tooltip";
@@ -135,6 +135,7 @@ export function TxTab() {
           brief={brief}
           sentTx={sentTx}
           lockBlocks={lockBlocks}
+          pathIndex={pathIndex}
           onSent={(id) => {
             setSentTx(id);
             const built = compiledForStudio(useStudio.getState());
@@ -621,15 +622,11 @@ export function RecoveryTab() {
     const ids = new Set<string>();
     for (const item of built) {
       if (sent[item.id]) continue;
-      try {
-        extractSignedTx(item.psbt);
-        ids.add(item.id);
-      } catch {
-        /* still unsigned */
-      }
+      const pathIndex = bundles.find((b) => b.id === item.id)?.pathIndex ?? null;
+      if (broadcastReady(item.psbt, { keys, stages, reuse, pathIndex })) ids.add(item.id);
     }
     return ids;
-  }, [built, sent]);
+  }, [built, sent, bundles, keys, stages, reuse]);
 
   const liveIds = bundles.map((b) => b.id).join("|");
   useEffect(() => {
@@ -1276,22 +1273,32 @@ function BroadcastPane({
   brief,
   sentTx,
   lockBlocks,
+  pathIndex,
   onSent,
 }: {
   signed: string;
   brief: TxBrief;
   sentTx: string;
   lockBlocks: number;
+  pathIndex: number | null;
   onSent: (txid: string) => void;
 }) {
   const { t, locale } = useT();
   const status = useBitcoind((s) => s.status);
   const demo = useBitcoind((s) => s.demo);
+  const keys = useStudio((s) => s.keys);
+  const stages = useStudio((s) => s.stages);
+  const reuse = useStudio((s) => s.reuseKeys);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const spendReady = useMemo(
+    () => Boolean(signed.trim()) && broadcastReady(signed, { keys, stages, reuse, pathIndex }),
+    [signed, keys, stages, reuse, pathIndex],
+  );
 
   async function send() {
     setError(null);
+    if (!spendReady) return;
     setSending(true);
     try {
       const hex = extractSignedTx(signed);
@@ -1329,7 +1336,7 @@ function BroadcastPane({
             <CopyButton value={sentTx} label={t("tx.copyTxid")} />
           </span>
         ) : (
-          <Button type="button" onClick={() => void send()} disabled={sending || !signed.trim() || status !== "ready" || demo || lockBlocks > 0}>
+          <Button type="button" onClick={() => void send()} disabled={sending || !spendReady || status !== "ready" || demo || lockBlocks > 0}>
             {sending ? t("tx.sending") : t("tx.broadcast")}
           </Button>
         )}
@@ -1337,6 +1344,7 @@ function BroadcastPane({
           {t("tx.saveFile")}
         </Button>
       </div>
+      {signed.trim() && !spendReady ? <p className="text-xs text-pretty text-fg-muted">{t("tx.needSigs")}</p> : null}
       {lockBlocks > 0 ? <p className="text-xs text-pretty text-fg-muted">{t("tx.lockSend", { n: lockBlocks.toLocaleString(numberLocale(locale)) })}</p> : null}
       {status !== "ready" || demo ? <p className="text-xs text-fg-muted">{t("tx.needNode")}</p> : null}
       {error ? <p className="text-xs text-pretty text-danger">{error}</p> : null}

@@ -237,6 +237,7 @@ async function openLedgerSessionInner(): Promise<HwSession> {
             input,
             pubkey: new Uint8Array(sig.pubkey),
             signature: new Uint8Array(sig.signature),
+            tapleafHash: sig.tapleafHash ? new Uint8Array(sig.tapleafHash) : undefined,
           })),
         );
       } catch (err) {

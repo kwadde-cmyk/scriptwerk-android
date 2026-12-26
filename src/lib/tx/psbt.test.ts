@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { btcToSats, buildPsbt, estimateVbytes, extractSignedTx, feeFromRate, inspectSignatures, mergePsbtSignatures, planPayments, planSpend, samePsbtTransaction, satsToDecimal, sequenceAndLocktime, withPartialSigs, addedSignaturePubkeys, witnessScriptBytes } from "./psbt.ts";
-import { signatureReport } from "./sigs.ts";
+import { broadcastReady, signatureReport } from "./sigs.ts";
+import { sha256 } from "./sha256.ts";
 import { createQrVideo } from "./qr-video.ts";
 import { emptyKey } from "../miniscript/keys.ts";
 import { deflateSync } from "node:zlib";
@@ -413,5 +414,187 @@ describe("qr video", () => {
       result = step.payload ?? "";
     }
     assert.equal(Buffer.from(result, "base64").toString("utf8"), "psbt\xffhi");
+  });
+});
+
+describe("2-of-2 broadcast readiness", () => {
+  const stages = [{ id: "s", delay: 0, k: 2, keys: ["A", "B"] }];
+  const keys = [
+    { ...emptyKey("A"), fingerprint: "aaaaaaaa", note: "DIY Love" },
+    { ...emptyKey("B"), fingerprint: "bbbbbbbb", note: "Coldcard" },
+  ];
+  const opts = { keys, stages, reuse: false, pathIndex: 0 };
+  const keyA = Uint8Array.from([0x02, ...new Array(32).fill(0x11)]);
+  const keyB = Uint8Array.from([0x03, ...new Array(32).fill(0x22)]);
+  const script = Uint8Array.from([keyA.length, ...keyA, 0xad, keyB.length, ...keyB, 0xac]);
+  const sigA = Uint8Array.from([0x30, 0x05, 1, 2, 3, 4, 1]);
+  const sigB = Uint8Array.from([0x30, 0x05, 5, 6, 7, 8, 1]);
+  const hex = (data: Uint8Array) => Buffer.from(data).toString("hex");
+
+  function twoOfTwoPsbt(inputs = 1) {
+    const coins = Array.from({ length: inputs }, (_, i) => ({ txid: TXID, vout: i, amountBtc: 0.002, address: ADDR }));
+    const plan = planSpend({
+      coins,
+      payTo: ADDR,
+      paySats: 100_000,
+      feeSats: 2_000,
+      changeAddress: ADDR,
+    });
+    return buildPsbt(plan, {
+      inputs: coins.map(() => ({
+        address: ADDR,
+        witnessScript: hex(script),
+        derivations: [
+          { pubkey: hex(keyA), fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'/0/0" },
+          { pubkey: hex(keyB), fingerprint: "bbbbbbbb", path: "m/48'/0'/0'/2'/0/0" },
+        ],
+      })),
+    });
+  }
+
+  it("keeps broadcast locked when a 2-of-2 has only one signature", () => {
+    const half = withPartialSigs(twoOfTwoPsbt(), [{ input: 0, pubkey: keyA, signature: sigA }]);
+    const status = signatureReport(half, opts);
+    assert.equal(status.inputs[0]!.haveOnPath, 1);
+    assert.equal(status.inputs[0]!.need, 2);
+    assert.equal(status.inputs[0]!.pathReady, false);
+    assert.equal(broadcastReady(half, opts), false);
+    assert.throws(() => extractSignedTx(half), /tx\.err\.unsigned/);
+    const full = withPartialSigs(half, [{ input: 0, pubkey: keyB, signature: sigB }]);
+    assert.equal(signatureReport(full, opts).inputs[0]!.pathReady, true);
+    assert.equal(broadcastReady(full, opts), true);
+    assert.ok(extractSignedTx(full).length > 20);
+  });
+
+  it("does not count A and A1 aliases of one master key as two signatures", () => {
+    const reuseStages = [
+      { id: "now", delay: 0, k: 2, keys: ["A", "B"] },
+      { id: "later", delay: 144, k: 2, keys: ["A", "B"] },
+    ];
+    const keyA1 = Uint8Array.from([0x02, ...new Array(32).fill(0x33)]);
+    const plan = planSpend({
+      coins: [{ txid: TXID, vout: 0, amountBtc: 0.002, address: ADDR }],
+      payTo: ADDR,
+      paySats: 100_000,
+      feeSats: 2_000,
+      changeAddress: ADDR,
+    });
+    const bare = buildPsbt(plan, {
+      inputs: [{
+        address: ADDR,
+        witnessScript: hex(script),
+        derivations: [
+          { pubkey: hex(keyA), fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'/0/0" },
+          { pubkey: hex(keyA1), fingerprint: "aaaaaaaa", path: "m/48'/0'/1'/2'/0/0" },
+          { pubkey: hex(keyB), fingerprint: "bbbbbbbb", path: "m/48'/0'/0'/2'/0/0" },
+        ],
+      }],
+    });
+    const mixed = withPartialSigs(bare, [
+      { input: 0, pubkey: keyA, signature: sigA },
+      { input: 0, pubkey: keyA1, signature: sigA },
+    ]);
+    const status = signatureReport(mixed, { keys, stages: reuseStages, reuse: false, pathIndex: 0 });
+    assert.deepEqual(status.inputs[0]!.present.map((p) => p.label).sort(), ["DIY Love", "DIY Love A1"]);
+    assert.equal(status.inputs[0]!.present.filter((p) => p.onPath).length, 1);
+    assert.equal(status.inputs[0]!.haveOnPath, 1);
+    assert.deepEqual(status.inputs[0]!.missing, ["Coldcard"]);
+    assert.equal(status.inputs[0]!.pathReady, false);
+    assert.equal(broadcastReady(mixed, { keys, stages: reuseStages, reuse: false, pathIndex: 0 }), false);
+  });
+
+  it("stays locked until every input of a 2-of-2 has both signatures", () => {
+    const bare = twoOfTwoPsbt(2);
+    const oneInput = withPartialSigs(bare, [
+      { input: 0, pubkey: keyA, signature: sigA },
+      { input: 0, pubkey: keyB, signature: sigB },
+      { input: 1, pubkey: keyA, signature: sigA },
+    ]);
+    const half = signatureReport(oneInput, opts);
+    assert.equal(half.inputs[0]!.pathReady, true);
+    assert.equal(half.inputs[1]!.pathReady, false);
+    assert.equal(broadcastReady(oneInput, opts), false);
+    const both = withPartialSigs(oneInput, [{ input: 1, pubkey: keyB, signature: sigB }]);
+    assert.equal(signatureReport(both, opts).inputs.every((input) => input.pathReady), true);
+    assert.equal(broadcastReady(both, opts), true);
+  });
+
+  it("finalizes Taproot multi_a 2-of-2 only after both script-path signatures", () => {
+    const xA = Uint8Array.from(new Array(32).fill(0x11));
+    const xB = Uint8Array.from(new Array(32).fill(0x22));
+    const leaf = Uint8Array.from([0x20, ...xA, 0xac, 0x20, ...xB, 0xba, 0x52, 0x9c]);
+    const tapSigA = Uint8Array.from(new Array(64).fill(0xa1));
+    const tapSigB = Uint8Array.from(new Array(64).fill(0xb2));
+    const plan = planSpend({
+      coins: [{ txid: TXID, vout: 0, amountBtc: 0.002, address: ADDR }],
+      payTo: ADDR,
+      paySats: 100_000,
+      feeSats: 2_000,
+      changeAddress: ADDR,
+    });
+    const bare = buildPsbt(plan, {
+      inputs: [{
+        address: ADDR,
+        witnessScript: "",
+        tapInternal: "51".repeat(32),
+        tapLeaves: [{ script: hex(leaf), controlBlock: `c0${"51".repeat(32)}`, version: 0xc0 }],
+        derivations: [
+          { pubkey: hex(xA), fingerprint: "aaaaaaaa", path: "m/48'/0'/0'/2'/0/0" },
+          { pubkey: hex(xB), fingerprint: "bbbbbbbb", path: "m/48'/0'/0'/2'/0/0" },
+        ],
+      }],
+    });
+    const half = withPartialSigs(bare, [{ input: 0, pubkey: xA, signature: tapSigA }]);
+    assert.equal(inspectSignatures(half).inputs[0]!.pubkeys.length, 1);
+    assert.equal(broadcastReady(half, opts), false);
+    const full = withPartialSigs(half, [{ input: 0, pubkey: xB, signature: tapSigB }]);
+    assert.equal(signatureReport(full, opts).inputs[0]!.pathReady, true);
+    assert.equal(broadcastReady(full, opts), true);
+    const tx = extractSignedTx(full);
+    assert.equal(tx.includes(hex(tapSigA)), true);
+    assert.equal(tx.includes(hex(tapSigB)), true);
+    assert.equal(tx.includes(hex(leaf)), true);
+  });
+
+  it("still finalizes Taproot key-path and native SegWit wpkh with one signature", () => {
+    const plan = planSpend({
+      coins: [{ txid: TXID, vout: 0, amountBtc: 0.002, address: ADDR }],
+      payTo: ADDR,
+      paySats: 0,
+      feeSats: 2_000,
+      sendAll: true,
+    });
+    const tapBare = buildPsbt(plan, {
+      inputs: [{
+        address: ADDR,
+        witnessScript: "",
+        tapInternal: hex(Uint8Array.from(new Array(32).fill(0x11))),
+        tapLeaves: [],
+        derivations: [{ pubkey: "11".repeat(32), fingerprint: "aaaaaaaa", path: "m/86'/0'/0'/0/0" }],
+      }],
+    });
+    const tapSigned = withPartialSigs(tapBare, [{
+      input: 0,
+      pubkey: Uint8Array.from(new Array(32).fill(0x11)),
+      signature: Uint8Array.from(new Array(64).fill(0xcc)),
+    }]);
+    const tapOpts = { keys: [keys[0]!], stages: [{ id: "k", delay: 0, k: 1, keys: ["A"] }], reuse: false, pathIndex: 0 };
+    assert.equal(broadcastReady(tapSigned, tapOpts), true);
+    assert.equal(extractSignedTx(tapSigned).includes("cc".repeat(64)), true);
+
+    const wpkhBare = buildPsbt(plan, {
+      inputs: [{
+        address: ADDR,
+        witnessScript: "",
+        derivations: [{ pubkey: hex(keyA), fingerprint: "aaaaaaaa", path: "m/84'/0'/0'/0/0" }],
+      }],
+    });
+    const wpkhSigned = withPartialSigs(wpkhBare, [{ input: 0, pubkey: keyA, signature: sigA }]);
+    assert.equal(broadcastReady(wpkhSigned, tapOpts), true);
+    assert.equal(extractSignedTx(wpkhSigned).includes(hex(sigA)), true);
+  });
+
+  it("hashes SHA-256 for TapLeaf commitments", () => {
+    assert.equal(Buffer.from(sha256(new Uint8Array())).toString("hex"), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   });
 });

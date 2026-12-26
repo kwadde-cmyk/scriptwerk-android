@@ -1,5 +1,6 @@
 import { compileMiniscript } from "@bitcoinerlab/miniscript";
 import { scriptPubKeyFromAddress } from "../electrum.ts";
+import { taggedHash } from "./sha256.ts";
 
 const DUST_SATS = 546;
 const RBF_SEQUENCE = 0xfffffffd;
@@ -283,7 +284,7 @@ export function buildPsbt(plan: SpendPlan, meta?: { inputs?: ScriptSpot[]; outpu
         const script = hexToBytes(leaf.script);
         if (control.length < 33 || !script.length) continue;
         const key = new Uint8Array(1 + control.length);
-        key[0] = 0x14;
+        key[0] = 0x15;
         key.set(control, 1);
         const value = new Uint8Array(script.length + 1);
         value.set(script, 0);
@@ -582,13 +583,67 @@ function parseUnsigned(tx: Uint8Array): {
   return { version: version.bytes, inputs, outputs, locktime: locktime.bytes };
 }
 
-function witnessFromPartial(map: { key: Uint8Array; value: Uint8Array }[], locks: SpendLocks): Uint8Array | null {
+function xOnlyHex(pubkey: Uint8Array): string {
+  if (pubkey.length === 32) return bytesToHex(pubkey);
+  if (pubkey.length === 33) return bytesToHex(pubkey.slice(1));
+  return "";
+}
+
+function tapLeavesOf(map: { key: Uint8Array; value: Uint8Array }[]): { script: Uint8Array; control: Uint8Array; version: number; hash: string }[] {
+  const leaves: { script: Uint8Array; control: Uint8Array; version: number; hash: string }[] = [];
+  for (const entry of map) {
+    const leafKey = entry.key[0] === 0x15 || (entry.key[0] === 0x14 && entry.key.length !== 65);
+    if (!leafKey || entry.key.length < 34 || entry.value.length < 2) continue;
+    const script = entry.value.slice(0, -1);
+    const version = entry.value[entry.value.length - 1] ?? 0xc0;
+    if (!script.length) continue;
+    leaves.push({ script, control: entry.key.slice(1), version, hash: bytesToHex(tapLeafHash(script, version)) });
+  }
+  return leaves;
+}
+
+export function tapLeafHash(script: Uint8Array, version = 0xc0): Uint8Array {
+  const body = new Uint8Array(1 + compact(script.length).length + script.length);
+  body[0] = version & 0xff;
+  const size = compact(script.length);
+  body.set(size, 1);
+  body.set(script, 1 + size.length);
+  return taggedHash("TapLeaf", body);
+}
+
+function collectSpendSigs(map: { key: Uint8Array; value: Uint8Array }[]): Map<string, Uint8Array> {
   const sigs = new Map<string, Uint8Array>();
   for (const entry of map) {
-    if (entry.key.length === 34 && entry.key[0] === 0x02 && entry.value.length) {
-      sigs.set(bytesToHex(entry.key.slice(1)), entry.value);
+    if (!entry.value.length) continue;
+    if (entry.key[0] === 0x02 && (entry.key.length === 34 || entry.key.length === 33)) {
+      const pub = entry.key.slice(1);
+      sigs.set(bytesToHex(pub), entry.value);
+      const xonly = xOnlyHex(pub);
+      if (xonly) sigs.set(xonly, entry.value);
+    }
+    if (entry.key[0] === 0x14 && entry.key.length === 65) {
+      sigs.set(bytesToHex(entry.key.slice(1, 33)), entry.value);
     }
   }
+  return sigs;
+}
+
+function witnessFromPartial(map: { key: Uint8Array; value: Uint8Array }[], locks: SpendLocks): Uint8Array | null {
+  const tapInternal = map.find((e) => e.key.length === 1 && e.key[0] === 0x17)?.value;
+  const tapKeySig = map.find((e) => e.key.length === 1 && e.key[0] === 0x13)?.value;
+  if (tapInternal?.length === 32 || tapKeySig?.length) {
+    if (tapKeySig?.length) return encodeStack([tapKeySig]);
+    const leaves = tapLeavesOf(map);
+    const sigs = collectSpendSigs(map);
+    if (!sigs.size) return null;
+    for (const leaf of leaves) {
+      const wit = satisfyScript(parseScript(leaf.script), sigs, locks);
+      if (!wit) continue;
+      return encodeStack([...wit, leaf.script, leaf.control]);
+    }
+    return null;
+  }
+  const sigs = collectSpendSigs(map);
   if (!sigs.size) return null;
   const script = map.find((e) => e.key.length === 1 && e.key[0] === 0x05)?.value;
   if (script?.length) {
@@ -596,13 +651,14 @@ function witnessFromPartial(map: { key: Uint8Array; value: Uint8Array }[], locks
     if (!wit) return null;
     return encodeStack([...wit, script]);
   }
-  if (sigs.size !== 1) return null;
+  const ecdsa = [...sigs.entries()].filter(([pub]) => pub.length === 66);
+  if (ecdsa.length !== 1) return null;
   const utxo = map.find((e) => e.key.length === 1 && e.key[0] === 0x01)?.value;
   if (!utxo || utxo.length < 10) return null;
   const spkLen = utxo[8] ?? 0;
   const spk = utxo.slice(9, 9 + spkLen);
   if (spk.length !== 22 || spk[0] !== 0x00 || spk[1] !== 0x14) return null;
-  const [pub, sig] = [...sigs.entries()][0]!;
+  const [pub, sig] = ecdsa[0]!;
   return encodeStack([sig, hexToBytes(pub)]);
 }
 
@@ -655,6 +711,13 @@ function isNum(tok: ScriptTok | undefined): boolean {
 function isPub(tok: ScriptTok | undefined): tok is { t: "push"; data: Uint8Array } {
   return Boolean(tok && tok.t === "push" && tok.data.length === 33 && (tok.data[0] === 2 || tok.data[0] === 3));
 }
+
+function isXonly(tok: ScriptTok | undefined): tok is { t: "push"; data: Uint8Array } {
+  return Boolean(tok && tok.t === "push" && tok.data.length === 32);
+}
+
+const OP_CHECKSIGADD = 0xba;
+const OP_NUMEQUAL = 0x9c;
 
 type SpendLocks = { sequence: number; locktime: number };
 
@@ -762,15 +825,56 @@ function satisfyOne(
       return { wit: [], next };
     }
   }
-  if (isPub(tok)) {
+  if (isXonly(tok)) {
+    const multi = satisfyMultiA(toks, i, end, sigs);
+    if (multi) return multi;
+  }
+  if (isPub(tok) || isXonly(tok)) {
     const op = toks[i + 1];
     if (op?.t === "op" && (op.op === OP_CHECKSIG || op.op === OP_CHECKSIGVERIFY)) {
-      const sig = sigs.get(bytesToHex(tok.data));
+      const sig = sigs.get(bytesToHex(tok.data)) ?? sigs.get(xOnlyHex(tok.data));
       if (!sig) return null;
       return { wit: [sig], next: i + 2 };
     }
   }
   return null;
+}
+
+function satisfyMultiA(
+  toks: ScriptTok[],
+  i: number,
+  end: number,
+  sigs: Map<string, Uint8Array>,
+): { wit: Uint8Array[]; next: number } | null {
+  if (!isXonly(toks[i])) return null;
+  const pubs: Uint8Array[] = [];
+  let p = i;
+  const first = toks[p];
+  const check = toks[p + 1];
+  if (!isXonly(first) || check?.t !== "op" || check.op !== OP_CHECKSIG) return null;
+  pubs.push(first.data);
+  p += 2;
+  while (p + 1 < end && isXonly(toks[p]) && toks[p + 1]?.t === "op" && (toks[p + 1] as { t: "op"; op: number }).op === OP_CHECKSIGADD) {
+    const pub = toks[p];
+    if (pub?.t === "push") pubs.push(pub.data);
+    p += 2;
+  }
+  if (pubs.length < 2) return null;
+  const need = toks[p];
+  const eq = toks[p + 1];
+  if (!isNum(need) || eq?.t !== "op" || eq.op !== OP_NUMEQUAL) return null;
+  const k = numOf(need);
+  const wit: Uint8Array[] = [];
+  let have = 0;
+  for (let n = pubs.length - 1; n >= 0; n--) {
+    const sig = sigs.get(bytesToHex(pubs[n]!));
+    if (sig && have < k) {
+      wit.push(sig);
+      have += 1;
+    } else wit.push(new Uint8Array());
+  }
+  if (have < k) return null;
+  return { wit, next: p + 2 };
 }
 
 function numOf(tok: ScriptTok): number {
@@ -846,13 +950,33 @@ export function inspectSignatures(text: string): { inputs: SigInput[] } {
   const inputs: SigInput[] = [];
   for (let n = 0; n < count; n++) {
     const map = maps[1 + n] ?? [];
-    const pubkeys = map
-      .filter((e) => e.key.length > 1 && e.key[0] === 0x02)
-      .map((e) => bytesToHex(e.key.slice(1)));
-    const derivations = map
-      .filter((e) => e.key.length > 1 && e.key[0] === 0x06)
-      .map((e) => ({ pubkey: bytesToHex(e.key.slice(1)), ...pathOf(e.value) }))
-      .filter((d) => d.fingerprint && d.path);
+    const pubkeys: string[] = [];
+    const seen = new Set<string>();
+    const addPub = (pk: string) => {
+      const id = pk.toLowerCase();
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      pubkeys.push(id);
+    };
+    for (const entry of map) {
+      if (entry.key[0] === 0x02 && entry.key.length > 1 && entry.value.length) addPub(bytesToHex(entry.key.slice(1)));
+      if (entry.key[0] === 0x14 && entry.key.length === 65 && entry.value.length) addPub(bytesToHex(entry.key.slice(1, 33)));
+    }
+    if (map.some((e) => e.key.length === 1 && e.key[0] === 0x13 && e.value.length)) {
+      const tapDeriv = map.find((e) => e.key[0] === 0x16 && e.key.length === 33);
+      const internal = map.find((e) => e.key.length === 1 && e.key[0] === 0x17)?.value;
+      if (tapDeriv) addPub(bytesToHex(tapDeriv.key.slice(1)));
+      else if (internal?.length === 32) addPub(bytesToHex(internal));
+      else addPub("tapkey");
+    }
+    const derivations = [
+      ...map
+        .filter((e) => e.key.length > 1 && e.key[0] === 0x06)
+        .map((e) => ({ pubkey: bytesToHex(e.key.slice(1)), ...pathOf(e.value) })),
+      ...map
+        .filter((e) => e.key.length === 33 && e.key[0] === 0x16)
+        .map((e) => ({ pubkey: bytesToHex(e.key.slice(1)), ...tapPathOf(e.value) })),
+    ].filter((d) => d.fingerprint && d.path);
     const finalized = map.some((e) => e.key.length === 1 && (e.key[0] === 0x07 || e.key[0] === 0x08) && e.value.length > 0);
     inputs.push({ index: n, pubkeys, finalized, derivations });
   }
@@ -899,7 +1023,10 @@ export function mergePsbtSignatures(base: string, extra: string): string {
     if (!dst || !src) continue;
     let touched = false;
     for (const entry of src) {
-      if (entry.key.length < 2 || entry.key[0] !== 0x02) continue;
+      const tapKeySig = entry.key.length === 1 && entry.key[0] === 0x13;
+      const partial = entry.key.length > 1 && entry.key[0] === 0x02;
+      const tapScriptSig = entry.key.length === 65 && entry.key[0] === 0x14;
+      if (!tapKeySig && !partial && !tapScriptSig) continue;
       const hit = dst.findIndex((e) => compareBytes(e.key, entry.key) === 0);
       if (hit >= 0) dst[hit] = { key: entry.key, value: entry.value };
       else dst.push({ key: entry.key, value: entry.value });
@@ -941,9 +1068,38 @@ function pathOf(value: Uint8Array): { fingerprint: string; path: string } {
   return { fingerprint: bytesToHex(value.slice(0, 4)), path: `m/${steps.join("/")}` };
 }
 
+function tapPathOf(value: Uint8Array): { fingerprint: string; path: string } {
+  if (value.length >= 5) {
+    const hashes = value[0]!;
+    if (hashes < 0xfd) {
+      const start = 1 + hashes * 32;
+      if (start + 4 <= value.length && (value.length - start - 4) % 4 === 0) {
+        const parsed = pathOf(value.slice(start));
+        if (parsed.fingerprint && parsed.path) return parsed;
+      }
+    }
+  }
+  return pathOf(value);
+}
+
+function xOnlyBytes(pubkey: Uint8Array): Uint8Array | null {
+  if (pubkey.length === 32) return pubkey;
+  if (pubkey.length === 33) return pubkey.slice(1);
+  return null;
+}
+
+function containsBytes(hay: Uint8Array, needle: Uint8Array): boolean {
+  if (!needle.length || hay.length < needle.length) return false;
+  outer: for (let i = 0; i <= hay.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+
 export function withPartialSigs(
   psbt: string,
-  sigs: { input: number; pubkey: Uint8Array; signature: Uint8Array }[],
+  sigs: { input: number; pubkey: Uint8Array; signature: Uint8Array; tapleafHash?: Uint8Array }[],
 ): string {
   const decoded = base64ToBytes(psbt);
   if (!decoded || !isPsbt(decoded)) throw new Error("tx.err.signed");
@@ -951,6 +1107,32 @@ export function withPartialSigs(
   for (const sig of sigs) {
     const map = maps[1 + sig.input];
     if (!map) throw new Error("tx.err.signed");
+    const tap = map.some((e) => e.key.length === 1 && e.key[0] === 0x17);
+    const leaves = tap ? tapLeavesOf(map) : [];
+    if (tap && !leaves.length) {
+      map.push({ key: Uint8Array.of(0x13), value: sig.signature });
+      continue;
+    }
+    if (tap) {
+      const xonly = xOnlyBytes(sig.pubkey);
+      if (!xonly) throw new Error("tx.err.signed");
+      const hashes: Uint8Array[] = [];
+      if (sig.tapleafHash?.length === 32) hashes.push(sig.tapleafHash);
+      else {
+        for (const leaf of leaves) {
+          if (containsBytes(leaf.script, xonly)) hashes.push(hexToBytes(leaf.hash));
+        }
+      }
+      if (!hashes.length && leaves[0]) hashes.push(hexToBytes(leaves[0].hash));
+      for (const hash of hashes) {
+        const key = new Uint8Array(65);
+        key[0] = 0x14;
+        key.set(xonly, 1);
+        key.set(hash, 33);
+        map.push({ key, value: sig.signature });
+      }
+      continue;
+    }
     const key = new Uint8Array(1 + sig.pubkey.length);
     key[0] = 0x02;
     key.set(sig.pubkey, 1);

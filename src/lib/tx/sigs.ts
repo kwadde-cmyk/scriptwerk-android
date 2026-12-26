@@ -2,7 +2,7 @@ import { BIP32Factory, type TinySecp256k1Interface } from "bip32";
 import * as ecc from "@bitcoinerlab/secp256k1";
 import { baseKeyName, type KeyEntry } from "../miniscript/keys.ts";
 import { describeStageSlots, type Stage } from "../miniscript/stages.ts";
-import { inspectSignatures, type SigInput } from "./psbt.ts";
+import { extractSignedTx, inspectSignatures, type SigInput } from "./psbt.ts";
 
 const bip32 = BIP32Factory(ecc as TinySecp256k1Interface);
 const TESTNET = { bip32: { public: 0x043587cf, private: 0x04358394 }, wif: 0xef };
@@ -76,7 +76,7 @@ function nodeFor(xpub: string): Node | null {
 }
 
 function matchByXpub(keys: KeyEntry[], pubkeys: string[]): Map<string, Hit> {
-  const want = new Set(pubkeys.map((p) => p.toLowerCase()).filter((p) => /^[0-9a-f]{66}$/.test(p)));
+  const want = new Set(pubkeys.map((p) => p.toLowerCase()).filter((p) => /^[0-9a-f]{64}$|^[0-9a-f]{66}$/.test(p)));
   if (!want.size) return new Map();
   const chains: Chain[] = [];
   const seen = new Set<string>();
@@ -109,8 +109,11 @@ function matchByXpub(keys: KeyEntry[], pubkeys: string[]): Map<string, Hit> {
       } catch {
         continue;
       }
-      if (!want.has(pub)) continue;
-      found.set(pub, { name: chain.name, fingerprint: chain.fingerprint, path: leafPath(chain.origin, chain.chain, index) });
+      const xonly = pub.length === 66 ? pub.slice(2) : pub;
+      if (!want.has(pub) && !want.has(xonly)) continue;
+      const hit = { name: chain.name, fingerprint: chain.fingerprint, path: leafPath(chain.origin, chain.chain, index) };
+      if (want.has(pub)) found.set(pub, hit);
+      if (want.has(xonly)) found.set(xonly, hit);
     }
   }
   return found;
@@ -175,12 +178,20 @@ export function signatureReport(
     quorum: slot?.quorum ?? "",
     inputs: seen.inputs.map((input) => {
       const hits = hitsFor(input, opts.keys);
-      const present: SigPresent[] = input.pubkeys.map((pk) => {
+      const present: SigPresent[] = [];
+      const seen = new Set<string>();
+      for (const pk of input.pubkeys) {
         const hit = hits.get(pk.toLowerCase());
-        if (!hit) return { label: `${pk.slice(0, 12)}…`, path: "", onPath: false };
+        const id = hit ? `${hit.fingerprint.toLowerCase()}:${hit.path}` : pk.toLowerCase();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (!hit) {
+          present.push({ label: `${pk.slice(0, 12)}…`, path: "", onPath: false });
+          continue;
+        }
         const onPath = slot ? slot.signers.some((s) => matches(s, opts.keys, hit)) : false;
-        return { label: labelOf(opts.keys, hit), path: hit.path, onPath };
-      });
+        present.push({ label: labelOf(opts.keys, hit), path: hit.path, onPath });
+      }
       const missing = slot
         ? slot.signers
             .filter((s) => ![...hits.values()].some((hit) => matches(s, opts.keys, hit)))
@@ -199,4 +210,32 @@ export function signatureReport(
       };
     }),
   };
+}
+
+/** True when every input can satisfy the chosen path and the PSBT finalizes. */
+export function broadcastReady(
+  psbt: string,
+  opts: { keys: KeyEntry[]; stages: Stage[]; reuse: boolean; pathIndex: number | null },
+): boolean {
+  const raw = psbt.trim().replace(/\s+/g, "");
+  if (!raw) return false;
+  const hex = /^[0-9a-fA-F]+$/.test(raw);
+  const hexPsbt = hex && raw.toLowerCase().startsWith("70736274");
+  if (hex && !hexPsbt) {
+    try {
+      extractSignedTx(raw);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const report = signatureReport(psbt, opts);
+    if (!report.inputs.length) return false;
+    if (!report.inputs.every((input) => input.pathReady)) return false;
+    extractSignedTx(psbt);
+    return true;
+  } catch {
+    return false;
+  }
 }
