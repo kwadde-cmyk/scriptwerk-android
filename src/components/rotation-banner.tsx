@@ -1,0 +1,266 @@
+import { useEffect, useMemo } from "react";
+import { duplicateXpubSlots, replacedKeyNames } from "@/lib/rotation/clone";
+import { keyNeedsAction } from "@/lib/miniscript/keys";
+import { reuseAliasHints } from "@/lib/miniscript/stages";
+import { compiledForStudio } from "@/lib/miniscript/policy-mode";
+import { checksumOf } from "@/lib/miniscript/checksum";
+import { peekChecksum, savePolicy } from "@/lib/policy-library";
+import { useStudio } from "@/store/studio";
+import { useRotation } from "@/store/rotation";
+import { useBitcoind } from "@/store/bitcoind";
+import { useHardware } from "@/store/hardware";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { PolicyLibraryButton } from "@/components/policy-library";
+import { RecoverySheetButton } from "@/components/recovery-sheet";
+import { HardwareButton } from "@/components/hardware-usb";
+import { NodeCheckCard } from "@/components/node-rpc";
+import { useT } from "@/lib/use-t";
+import { toast } from "sonner";
+
+export const EXPORT_OPEN_EVENT = "scriptwerk-open-export";
+
+export function RotationBanner() {
+  const { t } = useT();
+  const session = useRotation((s) => s.session);
+  const goNext = useRotation((s) => s.goNext);
+  const pause = useRotation((s) => s.pause);
+  const resume = useRotation((s) => s.resume);
+  const cancel = useRotation((s) => s.cancel);
+  const syncTargetFromStudio = useRotation((s) => s.syncTargetFromStudio);
+  const markSavedTarget = useRotation((s) => s.markSavedTarget);
+  const markExported = useRotation((s) => s.markExported);
+  const markRecoverySheet = useRotation((s) => s.markRecoverySheet);
+  const markNodeVerified = useRotation((s) => s.markNodeVerified);
+  const markUsbVerified = useRotation((s) => s.markUsbVerified);
+  const markVerifyOverride = useRotation((s) => s.markVerifyOverride);
+  const refreshTargetAddresses = useRotation((s) => s.refreshTargetAddresses);
+  const keys = useStudio((s) => s.keys);
+  const stages = useStudio((s) => s.stages);
+  const reuseKeys = useStudio((s) => s.reuseKeys);
+  const policyName = useStudio((s) => s.policyName);
+  const sessionStatus = session?.status;
+  const sessionLoaded = session?.loaded;
+  const sessionStep = session?.step;
+  const compiled = useStudio(compiledForStudio);
+  const lastCheck = useBitcoind((s) => s.lastCheck);
+  const hwMatch = useHardware((s) => s.lastHmac);
+
+  useEffect(() => {
+    if (sessionStatus !== "active") return;
+    if (sessionLoaded === "target") syncTargetFromStudio();
+  }, [sessionStatus, sessionLoaded, sessionStep, keys, stages, policyName, syncTargetFromStudio]);
+
+  useEffect(() => {
+    if (!session || session.step !== 5 || session.loaded !== "target") return;
+    refreshTargetAddresses();
+    if (lastCheck && compiled?.ok && lastCheck.issolvable && lastCheck.checksum === checksumOf(compiled.descriptor)) {
+      markNodeVerified();
+    }
+  }, [session, lastCheck, compiled, refreshTargetAddresses, markNodeVerified]);
+
+  useEffect(() => {
+    if (!session || session.step !== 5) return;
+    if (hwMatch) markUsbVerified();
+  }, [session, hwMatch, markUsbVerified]);
+
+  const replaced = useMemo(() => {
+    if (!session) return [];
+    return replacedKeyNames(session.sourceSnapshot, keys, session.selected.map((s) => s.name));
+  }, [session, keys]);
+
+  if (!session) return null;
+
+  const sourceName = session.sourceSnapshot.policyName;
+  const paused = session.status === "paused";
+  const loadedLabel = session.loaded === "target" ? t("rot.walletTarget") : t("rot.walletSource");
+  const aliases = reuseAliasHints(stages, reuseKeys);
+  const missingKids = session.selected
+    .map((s) => keys.find((k) => k.name === s.name))
+    .filter((k): k is NonNullable<typeof k> => Boolean(k))
+    .filter((k) => keyNeedsAction(k, aliases.get(k.name) ?? [], reuseKeys) === "child");
+  const dups = duplicateXpubSlots(keys, reuseKeys);
+  const stagesChanged =
+    session.targetSnapshot &&
+    JSON.stringify(session.sourceSnapshot.stages.map(stageSig)) !==
+      JSON.stringify((session.step >= 2 ? stages : session.targetSnapshot.stages).map(stageSig));
+
+  function saveTarget() {
+    const studio = useStudio.getState();
+    const name = studio.policyName.trim();
+    if (!name) {
+      toast.error(t("library.needName"));
+      return;
+    }
+    if (name.toLowerCase() === sourceName.trim().toLowerCase()) {
+      toast.error(t("rot.err.sameName"));
+      return;
+    }
+    const checksum = compiled?.ok ? peekChecksum(compiled.descriptor) : "";
+    const saved = savePolicy({
+      name,
+      checksum,
+      network: studio.network,
+      snapshot: {
+        keys: studio.keys,
+        root: studio.root,
+        stages: studio.stages,
+        network: studio.network,
+        reuseKeys: studio.reuseKeys,
+        nesting: studio.nesting,
+        mode: studio.mode,
+        maxOlder: studio.maxOlder,
+        policyName: name,
+        policyMode: studio.policyMode,
+        originalDescriptor: studio.originalDescriptor,
+        liftWarning: studio.liftWarning,
+        outputKind: studio.outputKind,
+        taprootKeys: studio.taprootKeys,
+      },
+    });
+    studio.markSaved(saved.id);
+    markSavedTarget(saved.id);
+    toast.success(t("rot.savedTarget", { name }));
+  }
+
+  return (
+    <div className="shrink-0 border-b border-border bg-surface px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("rot.title")}</p>
+        <Badge variant={paused ? "warn" : "accent"}>{paused ? t("rot.paused") : t("rot.stepN", { n: session.step })}</Badge>
+        <Badge>{loadedLabel}</Badge>
+        <span className="text-2xs text-fg-muted">
+          {session.sourceSnapshot.policyName || t("library.untitled")} → {session.targetName || "—"}
+        </span>
+        <div className="ml-auto flex flex-wrap gap-1.5">
+          {paused ? (
+            <Button type="button" size="sm" onClick={() => resume()}>
+              {t("rot.resume")}
+            </Button>
+          ) : (
+            <Button type="button" size="sm" variant="outline" onClick={() => pause()}>
+              {t("rot.pause")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (window.confirm(t("rot.cancelConfirm"))) cancel();
+            }}
+          >
+            {t("rot.cancel")}
+          </Button>
+        </div>
+      </div>
+      {paused ? <p className="mt-1 text-xs text-fg-muted">{t("rot.pausedHint")}</p> : null}
+      {!paused && session.step === 2 ? (
+        <div className="mt-2 space-y-1">
+          <p className="text-xs text-fg">
+            {t("rot.replaceProgress", { n: replaced.length, m: session.selected.length })}
+          </p>
+          <p className="text-2xs text-pretty text-fg-muted">{t("rot.replaceHint")}</p>
+          {missingKids.length ? <p className="text-xs text-danger">{t("rot.needChild")}</p> : null}
+          {dups.length ? <p className="text-xs text-danger">{t("rot.dupXpub", { names: dups.join(", ") })}</p> : null}
+        </div>
+      ) : null}
+      {!paused && session.step === 3 ? (
+        <p className="mt-2 text-xs text-fg-muted">
+          {t("rot.editHint")}
+          {stagesChanged ? ` · ${t("rot.stagesChanged")}` : ` · ${t("rot.stagesSame")}`}
+        </p>
+      ) : null}
+      {!paused && session.step === 4 ? (
+        <div className="mt-2 space-y-2">
+          <p className="text-xs text-fg-muted">{t("rot.backupHint")}</p>
+          <ul className="space-y-1 text-xs">
+            <li>{session.savedTarget ? t("rot.checkSaved") : t("rot.checkSave")}</li>
+            <li>{session.exported ? t("rot.checkExported") : t("rot.checkExport")}</li>
+            <li>{session.recoverySheet ? t("rot.checkSheetDone") : t("rot.checkSheet")}</li>
+          </ul>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button type="button" size="sm" onClick={saveTarget}>
+              {t("rot.saveNew")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                window.dispatchEvent(new Event(EXPORT_OPEN_EVENT));
+                markExported();
+              }}
+            >
+              {t("header.export")}
+            </Button>
+            <span onClick={() => markRecoverySheet()}>
+              <RecoverySheetButton />
+            </span>
+            <PolicyLibraryButton />
+          </div>
+          <p className="text-2xs text-fg-muted">{t("rot.oldSafe", { name: session.sourceSnapshot.policyName || t("library.untitled") })}</p>
+        </div>
+      ) : null}
+      {!paused && session.step === 5 ? (
+        <div className="mt-2 space-y-2">
+          <p className="text-xs text-fg-muted">{t("rot.verifyHint")}</p>
+          <p className="text-2xs text-fg-muted">
+            {session.targetAddresses[0] ? `${t("rot.freshAddr")} #0 ${session.targetAddresses[0]}` : t("rot.needCompile")}
+          </p>
+          <NodeCheckCard />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <HardwareButton />
+            <span className="text-2xs text-fg-muted">{t("rot.usbOptional")}</span>
+          </div>
+          <p className="text-xs">
+            {session.nodeVerified || session.usbVerified
+              ? t("rot.verified")
+              : session.verifyOverride
+                ? t("rot.overrideOn")
+                : t("rot.verifyNeed")}
+          </p>
+          {!session.nodeVerified && !session.usbVerified ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (window.confirm(t("rot.overrideWarn"))) markVerifyOverride();
+              }}
+            >
+              {t("rot.anyway")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {!paused && session.step === 6 ? (
+        <div className="mt-2 space-y-1">
+          <p className="text-xs text-pretty text-fg">{t("rot.sweepHint")}</p>
+          <p className="text-2xs text-fg-muted">
+            {t("rot.sweepDest", { n: session.targetAddresses.length })}
+            {session.txids.length ? ` · ${t("rot.txidN", { n: session.txids.length })}` : ""}
+          </p>
+        </div>
+      ) : null}
+      {!paused && session.step < 6 ? (
+        <div className="mt-2 flex justify-end">
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => {
+              const result = goNext();
+              if (!result.ok) toast.error(t(result.error));
+            }}
+          >
+            {t("rot.next")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function stageSig(s: { delay: number; k: number; keys: string[]; lock?: string; required?: string[] }) {
+  return [s.delay, s.lock === "after" ? "after" : "older", s.k, [...s.keys], [...(s.required ?? [])]];
+}

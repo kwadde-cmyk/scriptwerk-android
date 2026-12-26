@@ -32,6 +32,9 @@ import { toast } from "sonner";
 import { useT } from "@/lib/use-t";
 import { localizeMessage, numberLocale, t as translate } from "@/lib/i18n";
 import type { HwKind } from "@/lib/hw";
+import { assignTargetDestinations } from "@/lib/rotation/destinations";
+import { availableSignerNames } from "@/lib/rotation/spendability";
+import { useRotation } from "@/store/rotation";
 
 const NO_COINS: UtxoHit[] = [];
 const NO_ADDRS: WatchAddr[] = [];
@@ -469,6 +472,16 @@ export function RecoveryTab() {
   const nodeStatus = useBitcoind((s) => s.status);
   const demo = useBitcoind((s) => s.demo);
   const presentSet = useMemo(() => new Set(present), [present]);
+  const rotation = useRotation((s) => s.session);
+  const addTxid = useRotation((s) => s.addTxid);
+  const sweepActive = Boolean(rotation && rotation.status === "active" && rotation.step === 6 && rotation.loaded === "source");
+
+  useEffect(() => {
+    if (!sweepActive || !rotation) return;
+    const names = availableSignerNames(rotation.sourceSnapshot.keys, rotation.selected);
+    setPresent((cur) => (cur.length === names.length && cur.every((n, i) => n === names[i]) ? cur : names));
+    setDrive("keys");
+  }, [sweepActive, rotation]);
 
   const movable = useMemo(() => {
     return (snap?.unspents ?? []).flatMap((coin) => {
@@ -518,6 +531,14 @@ export function RecoveryTab() {
   }));
   const bundles = bundleByTag(rows, new Set(mergeOn)).map((bundle, i, all) => {
     const taken = new Set(all.flatMap((b) => b.members.map((m) => m.coin.address || "")));
+    if (sweepActive && rotation?.targetAddresses.length) {
+      const dests = assignTargetDestinations(
+        all.length,
+        rotation.targetAddresses,
+        [...taken, ...(snap?.addresses ?? []).map((a) => a.address)],
+      );
+      return { ...bundle, dest: dests[i] ?? "" };
+    }
     return { ...bundle, dest: freshReceive(snap?.addresses ?? [], taken)[i] ?? "" };
   });
   const needPaths = [...new Set(rows.map((r) => r.pathIndex))];
@@ -543,6 +564,9 @@ export function RecoveryTab() {
       for (const bundle of bundles) {
         if (!bundle.dest) throw new Error("tx.err.fresh");
         if (bundle.members.some((m) => bundle.dest === m.coin.address)) throw new Error("tx.err.reuse");
+        if (sweepActive && (snap?.addresses ?? []).some((a) => a.address === bundle.dest)) {
+          throw new Error("tx.err.reuse");
+        }
         const size = spendSize(stages, reuse, bundle.pathIndex);
         const vb = estimateVbytes({ inputs: bundle.members.length, outputs: [bundle.dest], sigs: size.sigs, keys: size.keys, scriptBytes, taproot: Boolean(compiled?.ok && isTrKeyPath(compiled.descriptor)), taprootTree: Boolean(compiled?.ok && /^tr\(/i.test(compiled.descriptor) && !isTrKeyPath(compiled.descriptor)) });
         const feeSats = resolveFee(feeSource, rate, feeAbs, vb);
@@ -586,6 +610,7 @@ export function RecoveryTab() {
     try {
       const txid = await broadcast(psbt);
       setSent((cur) => ({ ...cur, [id]: txid }));
+      if (sweepActive) addTxid(txid);
       refreshWatch();
     } catch (e) {
       setError(localizeMessage(locale, e instanceof Error ? e.message : "tx.err.broadcast"));
@@ -607,6 +632,7 @@ export function RecoveryTab() {
         const txid = await broadcast(psbt);
         sentAny = true;
         setSent((cur) => ({ ...cur, [bundle.id]: txid }));
+        if (sweepActive) addTxid(txid);
       } catch (e) {
         if (!failed) failed = localizeMessage(locale, e instanceof Error ? e.message : "tx.err.broadcast");
       }
@@ -663,7 +689,7 @@ export function RecoveryTab() {
 
   return (
     <div className="space-y-5">
-      <p className="text-2xs text-pretty text-fg-muted">{t("rec.blurb")}</p>
+      <p className="text-2xs text-pretty text-fg-muted">{sweepActive ? t("rot.sweepHint") : t("rec.blurb")}</p>
       <div className="flex gap-1 rounded-lg border border-border p-1">
         <Button type="button" className="flex-1" variant={scope === "stage" ? "default" : "outline"} onClick={() => setScope("stage")}>
           {t("rec.byStage")}

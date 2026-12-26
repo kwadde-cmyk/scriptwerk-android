@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { bsmsRecord } from "@/lib/miniscript/compile";
 import { compiledForStudio, policyIsFrozen } from "@/lib/miniscript/policy-mode";
 import { formatKeyList } from "@/lib/miniscript/keys";
@@ -32,6 +32,7 @@ import { useT } from "@/lib/use-t";
 import { Download, FolderOpen, QrCode, Redo2, RotateCcw, Undo2, Usb } from "lucide-react";
 import { toast } from "sonner";
 import { exportBase } from "@/lib/export-name";
+import { EXPORT_OPEN_EVENT } from "@/components/rotation-banner";
 
 export function ImportExportBar() {
   const { t } = useT();
@@ -53,6 +54,12 @@ export function ImportExportBar() {
   const walletName = useStudio((s) => s.policyName);
   const setWalletName = useStudio((s) => s.setPolicyName);
   const labels = useStudio((s) => s.labels);
+
+  useEffect(() => {
+    const openExport = () => setExportOpen(true);
+    window.addEventListener(EXPORT_OPEN_EVENT, openExport);
+    return () => window.removeEventListener(EXPORT_OPEN_EVENT, openExport);
+  }, []);
 
   const compiled = useStudio(compiledForStudio);
   const policyMode = useStudio((s) => s.policyMode);

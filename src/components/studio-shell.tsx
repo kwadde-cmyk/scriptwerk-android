@@ -16,6 +16,9 @@ import { useStudio } from "@/store/studio";
 import { useT } from "@/lib/use-t";
 import { SCRIPTWERK_VERSION } from "@/lib/version";
 import { RecoveryPrintRoot } from "@/components/recovery-sheet";
+import { RotationBanner } from "@/components/rotation-banner";
+import { RotationStartDialog } from "@/components/rotation-start";
+import { useRotation } from "@/store/rotation";
 import { AmountUnitSwitch } from "@/components/amount";
 import { NodeAutoSync } from "@/components/node-rpc";
 import { Toaster } from "sonner";
@@ -49,6 +52,7 @@ export function StudioShell() {
       else s.setStages(defaultStages());
       useStudio.setState({ past: [], future: [] });
     });
+    void Promise.resolve(useRotation.persist.rehydrate());
   }, []);
 
   useEffect(() => {
@@ -118,6 +122,8 @@ export function StudioShell() {
           </div>
           <h1 className="sr-only">Scriptwerk — Miniscript Studio</h1>
         </header>
+        <RotationBanner />
+        <RotationStartDialog />
 
         <MountWhenVisible
           dataLayout="desktop"
@@ -247,6 +253,8 @@ function DesktopStudio() {
   const { t } = useT();
   const expert = useStudio((s) => s.mode) === "expert";
   const [tab, setTab] = useState("stages");
+  const rotNonce = useRotation((s) => s.session?.uiNonce ?? 0);
+  const rotStep = useRotation((s) => s.session?.status === "active" ? s.session.step : 0);
   const left = usePaneWidth("scriptwerk-left-w", 300, 240, 560);
   const right = usePaneWidth("scriptwerk-right-w", 340, 260, 520);
   const [leftOpen, toggleLeft] = usePaneOpen("scriptwerk-left-on");
@@ -255,6 +263,12 @@ function DesktopStudio() {
   useEffect(() => {
     if (!expert && tab === "ops") setTab("stages");
   }, [expert, tab]);
+
+  useEffect(() => {
+    if (!rotStep) return;
+    if (rotStep === 2) setTab("keys");
+    else if (rotStep === 3) setTab("stages");
+  }, [rotNonce, rotStep]);
 
   return (
     <>
@@ -358,6 +372,8 @@ function MobileStudioTabs() {
   const selectedStageId = useStudio((s) => s.selectedStageId);
   const [tab, setTab] = useState("tree");
   const prevStage = useRef<string | null>(null);
+  const rotNonce = useRotation((s) => s.session?.uiNonce ?? 0);
+  const rotStep = useRotation((s) => s.session?.status === "active" ? s.session.step : 0);
 
   useEffect(() => {
     if (selectedStageId && selectedStageId !== prevStage.current) setTab("tree");
@@ -367,6 +383,13 @@ function MobileStudioTabs() {
   useEffect(() => {
     if (!expert && tab === "ops") setTab("tree");
   }, [expert, tab]);
+
+  useEffect(() => {
+    if (!rotStep) return;
+    if (rotStep === 2) setTab("keys");
+    else if (rotStep === 3) setTab("stages");
+    else if (rotStep === 5 || rotStep === 6) setTab("read");
+  }, [rotNonce, rotStep]);
 
   return (
     <Tabs value={tab} onValueChange={setTab} className="flex h-full w-full min-w-0 flex-col">

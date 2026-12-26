@@ -37,8 +37,10 @@ import { useT } from "@/lib/use-t";
 import { CopyButton, Copyable } from "@/components/copy-button";
 import { Tip } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { KeyRound, Trash2, Upload, X } from "lucide-react";
+import { KeyRound, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
+import { useRotation } from "@/store/rotation";
+import { replacedKeyNames } from "@/lib/rotation/clone";
 
 export function KeyBoard({ fill = false }: { fill?: boolean }) {
   const { t } = useT();
@@ -57,6 +59,11 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
     [keys, stages, masters],
   );
   const unusedCount = visible.filter((k) => !masters.has(k.name)).length;
+  const session = useRotation((s) => s.session);
+  const setStartOpen = useRotation((s) => s.setStartOpen);
+  const replaced = session
+    ? replacedKeyNames(session.sourceSnapshot, keys, session.selected.map((s) => s.name))
+    : [];
   const childPresent = visible.reduce((n, k) => n + k.children.filter((c) => c.xpub.trim()).length, 0);
   const childNeeded = reuseKeys
     ? childPresent
@@ -70,6 +77,15 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
   return (
     <div className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden bg-bg" : "shrink-0 border-b border-border bg-bg"}>
       <div className="flex flex-wrap items-end justify-end gap-3 px-4 pt-3 pb-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setStartOpen(true)}
+        >
+          <RefreshCw className="size-3.5" />
+          {t("rot.entry")}
+        </Button>
         <NestedKeyStack present={childPresent} total={Math.max(childNeeded, childPresent)} />
         {unusedCount ? (
           <Button
@@ -100,6 +116,21 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
                 reuseOff={!reuseKeys}
                 needsAction={Boolean(keyNeedsAction(k, aliases.get(k.name) ?? [], reuseKeys))}
                 used={masters.has(k.name)}
+                rotateHint={
+                  session?.status === "active" && session.step === 2 && session.selected.some((s) => s.name === k.name)
+                    ? replaced.includes(k.name)
+                      ? "done"
+                      : "need"
+                    : null
+                }
+                onRotate={() => {
+                  if (session?.status === "active" && session.step === 2) {
+                    setDetailsId(k.id);
+                    setExpandedId(k.id);
+                    return;
+                  }
+                  setStartOpen(true);
+                }}
                 childPresent={k.children.filter((c) => c.xpub.trim()).length}
                 childTotal={
                   reuseKeys
@@ -143,6 +174,8 @@ function KeyTile({
   reuseOff,
   needsAction,
   used,
+  rotateHint,
+  onRotate,
   childPresent,
   childTotal,
   onToggle,
@@ -154,6 +187,8 @@ function KeyTile({
   reuseOff: boolean;
   needsAction: boolean;
   used: boolean;
+  rotateHint: "need" | "done" | null;
+  onRotate: () => void;
   childPresent: number;
   childTotal: number;
   onToggle: () => void;
@@ -191,6 +226,22 @@ function KeyTile({
           {childTotal > 0 ? <NestedKeyStack present={childPresent} total={childTotal} compact /> : null}
         </button>
         {fp ? <CopyButton value={fp} className="self-center" /> : null}
+        <Tip label={t("rot.entry")}>
+        <button
+          type="button"
+          aria-label={t("rot.entry")}
+          onClick={onRotate}
+          className={
+            rotateHint === "need"
+              ? "shrink-0 px-2 text-warn hover:text-fg"
+              : rotateHint === "done"
+                ? "shrink-0 px-2 text-ok"
+                : "shrink-0 px-2 text-fg-muted hover:text-fg"
+          }
+        >
+          <RefreshCw className="size-3.5" />
+        </button>
+        </Tip>
         <Tip label={t("keys.delete")}>
         <button
           type="button"
@@ -225,16 +276,28 @@ function KeyTile({
         <span className={`shrink-0 font-mono text-2xs ${needsAction ? "text-danger" : "text-fg-subtle"}`}>{role}</span>
         {childTotal > 0 ? <NestedKeyStack present={childPresent} total={childTotal} compact /> : null}
       </button>
+      <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+      <Tip label={t("rot.entry")}>
+      <button
+        type="button"
+        aria-label={t("rot.entry")}
+        onClick={onRotate}
+        className={rotateHint === "need" ? "text-warn" : rotateHint === "done" ? "text-ok" : "text-fg-muted hover:text-fg"}
+      >
+        <RefreshCw className="size-3.5" />
+      </button>
+      </Tip>
       <Tip label={t("keys.delete")}>
       <button
         type="button"
         aria-label={t("keys.delete")}
         onClick={onDelete}
-        className="absolute top-2.5 right-2.5 text-fg-muted hover:text-danger"
+        className="text-fg-muted hover:text-danger"
       >
         <Trash2 className="size-3.5" />
       </button>
       </Tip>
+      </div>
       <p className="mt-0.5 inline-flex items-center gap-0.5 font-mono text-2xs text-fg-muted">
         {fp || "—"}
         {fp ? <CopyButton value={fp} /> : null}

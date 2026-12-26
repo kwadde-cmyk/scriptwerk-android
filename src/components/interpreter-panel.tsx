@@ -22,11 +22,12 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/lib/use-t";
 import { Check, Copy, Search } from "lucide-react";
-import { useMemo, useState, memo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, memo, type ReactNode } from "react";
 import { toast } from "sonner";
 import { NodeCheckCard } from "@/components/node-rpc";
 import { WatchWalletPanel } from "@/components/watch-wallet";
 import { RecoveryTab, TxTab } from "@/components/tx-builder";
+import { useRotation } from "@/store/rotation";
 import { ScriptHighlight } from "@/components/script-view";
 
 export const InterpreterPanel = memo(function InterpreterPanel({ toolbarStart }: { toolbarStart?: ReactNode }) {
@@ -34,6 +35,12 @@ export const InterpreterPanel = memo(function InterpreterPanel({ toolbarStart }:
   const root = useStudio((s) => s.root);
   const keys = useStudio((s) => s.keys);
   const [sheet, setSheet] = useState("create");
+  const rotNonce = useRotation((s) => s.session?.uiNonce ?? 0);
+  const rotStep = useRotation((s) => (s.session?.status === "active" ? s.session.step : 0));
+  useEffect(() => {
+    if (rotStep === 5) setSheet("create");
+    if (rotStep === 6) setSheet("recovery");
+  }, [rotNonce, rotStep]);
   const explained = useMemo(
     () => explainPolicy(root ?? { id: "empty", kind: "hole" }, locale, keys),
     [root, locale, keys],
