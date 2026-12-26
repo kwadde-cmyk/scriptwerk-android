@@ -24,6 +24,13 @@ import {
 } from "./session.ts";
 import type { RotationSession } from "./types.ts";
 import { targetReceiveAddresses } from "./addresses.ts";
+import { nodeCheckConfirmsTarget, step5Checked, step5ContinueKey } from "./verify.ts";
+import { checksumOf } from "../miniscript/checksum.ts";
+import { t } from "../i18n.ts";
+import { requestExportOpen, useExportDialog } from "../../store/export-dialog.ts";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 function xpub(seed: number, path = "m/48'/0'/0'/2'"): string {
   return BIP32.fromSeed(new Uint8Array(64).fill(seed)).derivePath(path).neutered().toBase58();
@@ -291,6 +298,98 @@ describe("rotation session persistence", () => {
     writeSession(storage, null);
     assert.equal(readSession(storage), null);
     assert.equal(mem.has(ROTATION_SESSION_KEY), false);
+  });
+});
+
+describe("rotation step 5 verification", () => {
+  it("labels Continue without check until node or USB passes", () => {
+    const unverified = sessionOf({ step: 5, nodeVerified: false, usbVerified: false });
+    assert.equal(step5Checked(unverified), false);
+    assert.equal(step5ContinueKey(unverified), "rot.nextUnchecked");
+    assert.equal(step5ContinueKey(sessionOf({ step: 5, nodeVerified: true })), "rot.nextContinue");
+    assert.equal(step5ContinueKey(sessionOf({ step: 5, usbVerified: true })), "rot.nextContinue");
+    assert.equal(step5Checked(sessionOf({ step: 5, usbVerified: true })), true);
+    assert.equal(t("de", "rot.nextUnchecked"), "Weiter ohne Prüfung");
+    assert.equal(t("en", "rot.nextUnchecked"), "Continue without check");
+    assert.equal(t("de", "rot.nextContinue"), "Weiter");
+    assert.equal(t("en", "rot.nextContinue"), "Continue");
+    assert.equal(t("de", "rot.nodeMatch"), "Core bestätigt Descriptor — Adresse stimmt überein");
+  });
+
+  it("accepts a Core descriptor check when the derived receive address matches", () => {
+    const source = snap();
+    const compiled = compileDescriptor(source.root!, source.keys, source.reuseKeys, "segwit", "multi_a");
+    assert.equal(compiled.ok, true);
+    const descriptor = compiled.ok ? compiled.descriptor : "";
+    const addrs = targetReceiveAddresses(source, 1);
+    const cs = checksumOf(descriptor);
+    assert.equal(
+      nodeCheckConfirmsTarget({
+        lastCheck: {
+          issolvable: true,
+          checksum: "deadbeef",
+          exportChecksum: cs,
+          checksumNote: "receive",
+          addresses: addrs,
+          source: "core",
+        },
+        descriptor,
+        targetAddress: addrs[0] ?? "",
+      }),
+      true,
+    );
+    assert.equal(
+      nodeCheckConfirmsTarget({
+        lastCheck: {
+          issolvable: true,
+          checksum: cs,
+          exportChecksum: cs,
+          checksumNote: "match",
+          addresses: ["bc1qnotthetarget"],
+          source: "core",
+        },
+        descriptor,
+        targetAddress: addrs[0] ?? "",
+      }),
+      false,
+    );
+  });
+});
+
+describe("single export / dialog hosts", () => {
+  it("opens export through one shared host instead of duplicate window listeners", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+    const bar = readFileSync(join(root, "components/import-export.tsx"), "utf8");
+    const banner = readFileSync(join(root, "components/rotation-banner.tsx"), "utf8");
+    const shell = readFileSync(join(root, "components/studio-shell.tsx"), "utf8");
+    const hardware = readFileSync(join(root, "components/hardware-usb.tsx"), "utf8");
+    const node = readFileSync(join(root, "components/node-rpc.tsx"), "utf8");
+    assert.equal(bar.includes("EXPORT_OPEN_EVENT"), false);
+    assert.equal(bar.includes("addEventListener"), false);
+    assert.equal(banner.includes("EXPORT_OPEN_EVENT"), false);
+    assert.equal(banner.includes("Trotzdem weiter"), false);
+    assert.equal(banner.includes("rot.anyway"), false);
+    assert.match(shell, /ExportDialogHost/);
+    assert.match(shell, /HardwareDialogHost/);
+    assert.match(shell, /NodeDialogHost/);
+    assert.equal((shell.match(/<ExportDialogHost \/>/g) ?? []).length, 1);
+    assert.equal((shell.match(/<HardwareDialogHost \/>/g) ?? []).length, 1);
+    assert.equal((shell.match(/<NodeDialogHost \/>/g) ?? []).length, 1);
+    assert.match(hardware, /export function HardwareDialogHost/);
+    assert.match(node, /export function NodeDialogHost/);
+    assert.equal(hardware.includes("<HardwareDialogBody />") && hardware.includes("export function HardwareButton"), true);
+    const buttonBlock = hardware.slice(hardware.indexOf("export function HardwareButton"), hardware.indexOf("export function HardwareDialogHost"));
+    assert.equal(buttonBlock.includes("<Dialog"), false);
+  });
+
+  it("requestExportOpen sets a single shared open flag", () => {
+    useExportDialog.setState({ open: false });
+    requestExportOpen();
+    assert.equal(useExportDialog.getState().open, true);
+    requestExportOpen();
+    assert.equal(useExportDialog.getState().open, true);
+    useExportDialog.getState().setOpen(false);
+    assert.equal(useExportDialog.getState().open, false);
   });
 });
 

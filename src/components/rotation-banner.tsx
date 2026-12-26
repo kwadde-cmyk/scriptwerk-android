@@ -3,8 +3,9 @@ import { duplicateXpubSlots, replacedKeyNames } from "@/lib/rotation/clone";
 import { keyNeedsAction } from "@/lib/miniscript/keys";
 import { reuseAliasHints } from "@/lib/miniscript/stages";
 import { compiledForStudio } from "@/lib/miniscript/policy-mode";
-import { checksumOf } from "@/lib/miniscript/checksum";
 import { peekChecksum, savePolicy } from "@/lib/policy-library";
+import { nodeCheckConfirmsTarget, step5Checked, step5ContinueKey } from "@/lib/rotation/verify";
+import { requestExportOpen } from "@/store/export-dialog";
 import { useStudio } from "@/store/studio";
 import { useRotation } from "@/store/rotation";
 import { useBitcoind } from "@/store/bitcoind";
@@ -17,8 +18,6 @@ import { HardwareButton } from "@/components/hardware-usb";
 import { NodeCheckCard } from "@/components/node-rpc";
 import { useT } from "@/lib/use-t";
 import { toast } from "sonner";
-
-export const EXPORT_OPEN_EVENT = "scriptwerk-open-export";
 
 export function RotationBanner() {
   const { t } = useT();
@@ -33,7 +32,6 @@ export function RotationBanner() {
   const markRecoverySheet = useRotation((s) => s.markRecoverySheet);
   const markNodeVerified = useRotation((s) => s.markNodeVerified);
   const markUsbVerified = useRotation((s) => s.markUsbVerified);
-  const markVerifyOverride = useRotation((s) => s.markVerifyOverride);
   const refreshTargetAddresses = useRotation((s) => s.refreshTargetAddresses);
   const keys = useStudio((s) => s.keys);
   const stages = useStudio((s) => s.stages);
@@ -54,7 +52,14 @@ export function RotationBanner() {
   useEffect(() => {
     if (!session || session.step !== 5 || session.loaded !== "target") return;
     refreshTargetAddresses();
-    if (lastCheck && compiled?.ok && lastCheck.issolvable && lastCheck.checksum === checksumOf(compiled.descriptor)) {
+    if (
+      compiled?.ok &&
+      nodeCheckConfirmsTarget({
+        lastCheck,
+        descriptor: compiled.descriptor,
+        targetAddress: session.targetAddresses[0] ?? "",
+      })
+    ) {
       markNodeVerified();
     }
   }, [session, lastCheck, compiled, refreshTargetAddresses, markNodeVerified]);
@@ -188,7 +193,7 @@ export function RotationBanner() {
               size="sm"
               variant="outline"
               onClick={() => {
-                window.dispatchEvent(new Event(EXPORT_OPEN_EVENT));
+                requestExportOpen();
                 markExported();
               }}
             >
@@ -213,25 +218,15 @@ export function RotationBanner() {
             <HardwareButton />
             <span className="text-2xs text-fg-muted">{t("rot.usbOptional")}</span>
           </div>
+          {session.nodeVerified ? <p className="text-xs text-ok">{t("rot.nodeMatch")}</p> : null}
+          {session.usbVerified ? <p className="text-xs text-ok">{t("rot.usbMatch")}</p> : null}
           <p className="text-xs">
-            {session.nodeVerified || session.usbVerified
+            {step5Checked(session)
               ? t("rot.verified")
               : session.verifyOverride
                 ? t("rot.overrideOn")
                 : t("rot.verifyNeed")}
           </p>
-          {!session.nodeVerified && !session.usbVerified ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (window.confirm(t("rot.overrideWarn"))) markVerifyOverride();
-              }}
-            >
-              {t("rot.anyway")}
-            </Button>
-          ) : null}
         </div>
       ) : null}
       {!paused && session.step === 6 ? (
@@ -248,12 +243,18 @@ export function RotationBanner() {
           <Button
             type="button"
             size="sm"
+            variant={session.step === 5 && !step5Checked(session) ? "outline" : "default"}
+            className={
+              session.step === 5 && !step5Checked(session)
+                ? "border-warn/60 bg-warn/10 text-warn hover:bg-warn/20 hover:text-warn"
+                : undefined
+            }
             onClick={() => {
               const result = goNext();
               if (!result.ok) toast.error(t(result.error));
             }}
           >
-            {t("rot.next")}
+            {t(session.step === 5 ? step5ContinueKey(session) : "rot.next")}
           </Button>
         </div>
       ) : null}

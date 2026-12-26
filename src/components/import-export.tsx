@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { bsmsRecord } from "@/lib/miniscript/compile";
 import { compiledForStudio, policyIsFrozen } from "@/lib/miniscript/policy-mode";
 import { formatKeyList } from "@/lib/miniscript/keys";
@@ -32,14 +32,10 @@ import { useT } from "@/lib/use-t";
 import { Download, FolderOpen, QrCode, Redo2, RotateCcw, Undo2, Usb } from "lucide-react";
 import { toast } from "sonner";
 import { exportBase } from "@/lib/export-name";
-import { EXPORT_OPEN_EVENT } from "@/components/rotation-banner";
+import { requestExportOpen, useExportDialog } from "@/store/export-dialog";
 
 export function ImportExportBar() {
   const { t } = useT();
-  const root = useStudio((s) => s.root);
-  const keys = useStudio((s) => s.keys);
-  const reuseKeys = useStudio((s) => s.reuseKeys);
-  const network = useStudio((s) => s.network);
   const importText = useStudio((s) => s.importText);
   const importError = useStudio((s) => s.importError);
   const reset = useStudio((s) => s.reset);
@@ -48,79 +44,8 @@ export function ImportExportBar() {
   const canUndo = useStudio((s) => s.past.length > 0);
   const canRedo = useStudio((s) => s.future.length > 0);
   const [open, setOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [pendingImport, setPendingImport] = useState<{ text: string; names: string[]; okKey: string } | null>(null);
-  const walletName = useStudio((s) => s.policyName);
-  const setWalletName = useStudio((s) => s.setPolicyName);
-  const labels = useStudio((s) => s.labels);
-
-  useEffect(() => {
-    const openExport = () => setExportOpen(true);
-    window.addEventListener(EXPORT_OPEN_EVENT, openExport);
-    return () => window.removeEventListener(EXPORT_OPEN_EVENT, openExport);
-  }, []);
-
-  const compiled = useStudio(compiledForStudio);
-  const policyMode = useStudio((s) => s.policyMode);
-  const originalDescriptor = useStudio((s) => s.originalDescriptor);
-  const liftWarning = useStudio((s) => s.liftWarning);
-  const outputKind = useStudio((s) => s.outputKind);
-  const taprootKeys = useStudio((s) => s.taprootKeys);
-  const frozen = policyIsFrozen(policyMode);
-  const miniscript = compiled?.miniscript ?? "";
-  const descriptor = compiled?.ok ? compiled.descriptor : "";
-  const bsms = useMemo(() => (descriptor ? bsmsRecord(descriptor) : ""), [descriptor]);
-  const bip = useMemo(
-    () => (exportOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind, taprootKeys) : null),
-    [exportOpen, root, keys, walletName, reuseKeys, outputKind, taprootKeys],
-  );
-
-  function download(filename: string, body: string) {
-    const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  function exportFiles() {
-    if (!compiled?.ok) {
-      toast.error(compiled?.error ?? t("export.none"));
-      return;
-    }
-    const base = exportBase(walletName);
-    download(`${base}.keys.txt`, formatKeyList(keys));
-    download(`${base}.miniscript.txt`, `${compiled.miniscript}\n`);
-    download(`${base}.descriptor.txt`, `${compiled.descriptor}\n`);
-    download(`${base}.bsms`, `${bsmsRecord(compiled.descriptor)}\n`);
-    download(
-      base === "scriptwerk" ? "wallet.json" : `${base}-wallet.json`,
-      formatScriptwerkJson({
-        name: walletName,
-        miniscript: compiled.miniscript,
-        descriptor: compiled.descriptor,
-        keys,
-        reuseKeys,
-        network,
-        policyMode,
-        originalDescriptor,
-        liftWarning,
-        outputKind,
-        labels,
-      }),
-    );
-    const labelBody = serializeBip329(
-      buildBip329Export({
-        labels,
-        origin: compiled.descriptor || undefined,
-      }),
-    );
-    if (labelBody) download(`${base}-labels.jsonl`, labelBody);
-    toast.success(t("export.ok"));
-  }
 
   function labelsIn(text: string) {
     const bundle = parseScriptwerkBundle(text);
@@ -236,93 +161,17 @@ export function ImportExportBar() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
-        <Tip label={t("header.export")}>
-        <DialogTrigger asChild>
-          <Button variant="outline" size="icon" className="size-9" aria-label={t("header.export")}>
-            <QrCode />
-          </Button>
-        </DialogTrigger>
-        </Tip>
-        <DialogContent className="grid max-h-[min(720px,calc(100dvh-2rem))] w-[min(640px,calc(100vw-1.5rem))] grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
-          <DialogHeader className="shrink-0">
-            <DialogTitle>{t("export.title")}</DialogTitle>
-            <DialogDescription>{t("export.blurb")}</DialogDescription>
-          </DialogHeader>
-          <ScrollArea className="h-full min-h-0">
-          <div className="pr-3">
-          {compiled && !compiled.ok ? (
-            <p className="text-sm text-danger">{compiled.error}</p>
-          ) : (
-            <Tabs defaultValue="descriptor">
-              <TabsList className="flex h-auto w-full flex-wrap">
-                <TabsTrigger value="descriptor" className="px-2.5 text-xs">
-                  Descriptor
-                </TabsTrigger>
-                <TabsTrigger value="miniscript" className="px-2.5 text-xs">
-                  Miniscript
-                </TabsTrigger>
-                {!frozen ? (
-                  <>
-                <TabsTrigger value="ledger" className="px-2.5 text-xs">
-                  {t("export.ledger")}
-                </TabsTrigger>
-                <TabsTrigger value="bitbox" className="px-2.5 text-xs">
-                  {t("export.bitbox")}
-                </TabsTrigger>
-                  </>
-                ) : null}
-                <TabsTrigger value="bsms" className="px-2.5 text-xs">
-                  BSMS
-                </TabsTrigger>
-              </TabsList>
-              <TabsContent value="descriptor" className="space-y-3">
-                <QrPreview value={descriptor} label="Descriptor" />
-                <CopyText value={descriptor} />
-              </TabsContent>
-              <TabsContent value="miniscript" className="space-y-3">
-                <QrPreview value={miniscript} label="Miniscript" />
-                <CopyText value={miniscript} />
-              </TabsContent>
-              <TabsContent value="ledger" className="space-y-3">
-                <DeviceExport
-                  kind="ledger"
-                  result={bip}
-                  name={walletName}
-                  onName={setWalletName}
-                  onUsb={() => {
-                    setExportOpen(false);
-                    useHardware.getState().setOpen(true);
-                  }}
-                />
-              </TabsContent>
-              <TabsContent value="bitbox" className="space-y-3">
-                <DeviceExport
-                  kind="bitbox"
-                  result={bip}
-                  name={walletName}
-                  onName={setWalletName}
-                  onUsb={() => {
-                    setExportOpen(false);
-                    useHardware.getState().setOpen(true);
-                  }}
-                />
-              </TabsContent>
-              <TabsContent value="bsms" className="space-y-3">
-                <QrPreview value={bsms} label="BSMS" />
-                <CopyText value={bsms} />
-              </TabsContent>
-            </Tabs>
-          )}
-          <div className="mt-3 flex justify-end">
-            <Button variant="outline" size="sm" onClick={exportFiles}>
-              <Download /> {t("export.files")}
-            </Button>
-          </div>
-          </div>
-          </ScrollArea>
-        </DialogContent>
-      </Dialog>
+      <Tip label={t("header.export")}>
+        <Button
+          variant="outline"
+          size="icon"
+          className="size-9"
+          aria-label={t("header.export")}
+          onClick={() => requestExportOpen()}
+        >
+          <QrCode />
+        </Button>
+      </Tip>
 
       <LabelConflictDialog
         names={pendingImport?.names ?? null}
@@ -347,6 +196,162 @@ export function ImportExportBar() {
       </Button>
       </Tip>
     </div>
+  );
+}
+
+export function ExportDialogHost() {
+  const { t } = useT();
+  const exportOpen = useExportDialog((s) => s.open);
+  const setExportOpen = useExportDialog((s) => s.setOpen);
+  const root = useStudio((s) => s.root);
+  const keys = useStudio((s) => s.keys);
+  const reuseKeys = useStudio((s) => s.reuseKeys);
+  const network = useStudio((s) => s.network);
+  const walletName = useStudio((s) => s.policyName);
+  const setWalletName = useStudio((s) => s.setPolicyName);
+  const labels = useStudio((s) => s.labels);
+  const compiled = useStudio(compiledForStudio);
+  const policyMode = useStudio((s) => s.policyMode);
+  const originalDescriptor = useStudio((s) => s.originalDescriptor);
+  const liftWarning = useStudio((s) => s.liftWarning);
+  const outputKind = useStudio((s) => s.outputKind);
+  const taprootKeys = useStudio((s) => s.taprootKeys);
+  const frozen = policyIsFrozen(policyMode);
+  const miniscript = compiled?.miniscript ?? "";
+  const descriptor = compiled?.ok ? compiled.descriptor : "";
+  const bsms = useMemo(() => (descriptor ? bsmsRecord(descriptor) : ""), [descriptor]);
+  const bip = useMemo(
+    () => (exportOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind, taprootKeys) : null),
+    [exportOpen, root, keys, walletName, reuseKeys, outputKind, taprootKeys],
+  );
+
+  function download(filename: string, body: string) {
+    const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportFiles() {
+    if (!compiled?.ok) {
+      toast.error(compiled?.error ?? t("export.none"));
+      return;
+    }
+    const base = exportBase(walletName);
+    download(`${base}.keys.txt`, formatKeyList(keys));
+    download(`${base}.miniscript.txt`, `${compiled.miniscript}\n`);
+    download(`${base}.descriptor.txt`, `${compiled.descriptor}\n`);
+    download(`${base}.bsms`, `${bsmsRecord(compiled.descriptor)}\n`);
+    download(
+      base === "scriptwerk" ? "wallet.json" : `${base}-wallet.json`,
+      formatScriptwerkJson({
+        name: walletName,
+        miniscript: compiled.miniscript,
+        descriptor: compiled.descriptor,
+        keys,
+        reuseKeys,
+        network,
+        policyMode,
+        originalDescriptor,
+        liftWarning,
+        outputKind,
+        labels,
+      }),
+    );
+    const labelBody = serializeBip329(
+      buildBip329Export({
+        labels,
+        origin: compiled.descriptor || undefined,
+      }),
+    );
+    if (labelBody) download(`${base}-labels.jsonl`, labelBody);
+    toast.success(t("export.ok"));
+  }
+
+  return (
+    <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+      <DialogContent className="grid max-h-[min(720px,calc(100dvh-2rem))] w-[min(640px,calc(100vw-1.5rem))] grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{t("export.title")}</DialogTitle>
+          <DialogDescription>{t("export.blurb")}</DialogDescription>
+        </DialogHeader>
+        <ScrollArea className="h-full min-h-0">
+          <div className="pr-3">
+            {compiled && !compiled.ok ? (
+              <p className="text-sm text-danger">{compiled.error}</p>
+            ) : (
+              <Tabs defaultValue="descriptor">
+                <TabsList className="flex h-auto w-full flex-wrap">
+                  <TabsTrigger value="descriptor" className="px-2.5 text-xs">
+                    Descriptor
+                  </TabsTrigger>
+                  <TabsTrigger value="miniscript" className="px-2.5 text-xs">
+                    Miniscript
+                  </TabsTrigger>
+                  {!frozen ? (
+                    <>
+                      <TabsTrigger value="ledger" className="px-2.5 text-xs">
+                        {t("export.ledger")}
+                      </TabsTrigger>
+                      <TabsTrigger value="bitbox" className="px-2.5 text-xs">
+                        {t("export.bitbox")}
+                      </TabsTrigger>
+                    </>
+                  ) : null}
+                  <TabsTrigger value="bsms" className="px-2.5 text-xs">
+                    BSMS
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="descriptor" className="space-y-3">
+                  <QrPreview value={descriptor} label="Descriptor" />
+                  <CopyText value={descriptor} />
+                </TabsContent>
+                <TabsContent value="miniscript" className="space-y-3">
+                  <QrPreview value={miniscript} label="Miniscript" />
+                  <CopyText value={miniscript} />
+                </TabsContent>
+                <TabsContent value="ledger" className="space-y-3">
+                  <DeviceExport
+                    kind="ledger"
+                    result={bip}
+                    name={walletName}
+                    onName={setWalletName}
+                    onUsb={() => {
+                      setExportOpen(false);
+                      useHardware.getState().setOpen(true);
+                    }}
+                  />
+                </TabsContent>
+                <TabsContent value="bitbox" className="space-y-3">
+                  <DeviceExport
+                    kind="bitbox"
+                    result={bip}
+                    name={walletName}
+                    onName={setWalletName}
+                    onUsb={() => {
+                      setExportOpen(false);
+                      useHardware.getState().setOpen(true);
+                    }}
+                  />
+                </TabsContent>
+                <TabsContent value="bsms" className="space-y-3">
+                  <QrPreview value={bsms} label="BSMS" />
+                  <CopyText value={bsms} />
+                </TabsContent>
+              </Tabs>
+            )}
+            <div className="mt-3 flex justify-end">
+              <Button variant="outline" size="sm" onClick={exportFiles}>
+                <Download /> {t("export.files")}
+              </Button>
+            </div>
+          </div>
+        </ScrollArea>
+      </DialogContent>
+    </Dialog>
   );
 }
 

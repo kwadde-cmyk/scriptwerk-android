@@ -217,7 +217,7 @@ export const useRotation = create<RotationState>()(
           if (dups.length) return { ok: false, error: "rot.err.dupXpub" };
         }
         if (session.step === 5 && !session.nodeVerified && !session.usbVerified && !session.verifyOverride) {
-          return { ok: false, error: "rot.err.verify" };
+          get().markVerifyOverride();
         }
         get().syncTargetFromStudio();
         const cur = get().session!;

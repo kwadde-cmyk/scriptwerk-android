@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import { InterpreterPanel } from "@/components/interpreter-panel";
-import { ImportExportBar } from "@/components/import-export";
+import { ExportDialogHost, ImportExportBar } from "@/components/import-export";
 import { KeyDatalist, OperatorPalette } from "@/components/operator-palette";
 import { NodeInspector } from "@/components/node-inspector";
 import { KeyBoard, KeyReuseControls } from "@/components/key-board";
@@ -20,7 +20,8 @@ import { RotationBanner } from "@/components/rotation-banner";
 import { RotationStartDialog } from "@/components/rotation-start";
 import { useRotation } from "@/store/rotation";
 import { AmountUnitSwitch } from "@/components/amount";
-import { NodeAutoSync } from "@/components/node-rpc";
+import { NodeAutoSync, NodeDialogHost } from "@/components/node-rpc";
+import { HardwareDialogHost } from "@/components/hardware-usb";
 import { Toaster } from "sonner";
 import type { Locale } from "@/lib/i18n";
 
@@ -83,6 +84,9 @@ export function StudioShell() {
     <TooltipProvider delayDuration={200}>
       <KeyDatalist />
       <NodeAutoSync />
+      <ExportDialogHost />
+      <HardwareDialogHost />
+      <NodeDialogHost />
       <Toaster theme="dark" position="bottom-center" />
       <div className="no-print flex h-dvh w-full min-w-0 flex-col overflow-hidden bg-bg text-fg">
         <header className="relative z-30 shrink-0 border-b border-border bg-[#0b0c0e]" style={{ touchAction: "manipulation" }}>

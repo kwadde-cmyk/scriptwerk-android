@@ -12,7 +12,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -57,25 +56,38 @@ function remoteServer(raw: string, kind: "rpc" | "electrum"): boolean {
 
 export function NodeButton() {
   const { t } = useT();
-  const open = useBitcoind((s) => s.open);
   const setOpen = useBitcoind((s) => s.setOpen);
   const status = useBitcoind((s) => s.status);
   const checking = useBitcoind((s) => s.checking);
   const ready = status === "ready";
   const loading = status === "connecting" || checking;
+
+  return (
+    <Tip label={t("header.node")}>
+      <Button
+        variant="outline"
+        size="icon"
+        className="relative size-9"
+        aria-label={t("header.node")}
+        aria-pressed={ready}
+        aria-busy={loading}
+        onClick={() => setOpen(true)}
+      >
+        {loading ? <Loader2 className="animate-spin" /> : <Server />}
+        {ready && !loading ? <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-ok" aria-hidden /> : null}
+        {loading ? <span className="absolute top-1.5 right-1.5 size-1.5 animate-pulse rounded-full bg-warn" aria-hidden /> : null}
+      </Button>
+    </Tip>
+  );
+}
+
+export function NodeDialogHost() {
+  const open = useBitcoind((s) => s.open);
+  const setOpen = useBitcoind((s) => s.setOpen);
   useKeepBridge();
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <Tip label={t("header.node")}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="icon" className="relative size-9" aria-label={t("header.node")} aria-pressed={ready} aria-busy={loading}>
-          {loading ? <Loader2 className="animate-spin" /> : <Server />}
-          {ready && !loading ? <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-ok" aria-hidden /> : null}
-          {loading ? <span className="absolute top-1.5 right-1.5 size-1.5 animate-pulse rounded-full bg-warn" aria-hidden /> : null}
-        </Button>
-      </DialogTrigger>
-      </Tip>
       <NodeDialogBody />
     </Dialog>
   );
