@@ -12,6 +12,10 @@ Sideloadbare Debug-APK: `artifacts/Scriptwerk.apk` (Paket `app.scriptwerk.androi
 
 Die APK hat `CAMERA`. Beim ersten Scan fragt Android nach der Kamera. Live-QR und der Button **Foto** nutzen die Gerätekamera.
 
+## Dateien speichern
+
+Android WebView ignoriert `<a download>` mit `blob:`- oder `data:`-URLs. Export, PSBT, ZIP und QR-PNG öffnen deshalb den nativen Speicherdialog (Downloads, SD-Karte, USB-Stick). Es sind keine Speicher-Berechtigungen nötig.
+
 ## USB / Hardware-Wallets
 
 Die APK spricht Ledger und BitBox02 **nativ** über USB-Host. Gerät einstecken, USB-Zugriff erlauben. Ledger: Bitcoin-App offen, Ledger Live zu. BitBox: entsperren.

@@ -600,6 +600,7 @@ function mergePackage(webPkg, androidPkg) {
     name: androidPkg.name || webPkg.name,
     scripts: {
       ...webPkg.scripts,
+      test: withAndroidTests(webPkg.scripts?.test || androidPkg.scripts?.test),
       "build:apk-web": "node scripts/with-app-env.mjs npx vite build --config vite.apk.config.ts",
       "build:apk": "node scripts/build-apk.mjs",
       "sync:web": "node scripts/sync-from-web.mjs",
@@ -607,6 +608,20 @@ function mergePackage(webPkg, androidPkg) {
     dependencies: { ...webPkg.dependencies, ...capDeps },
     devDependencies: { ...webPkg.devDependencies, ...capDev },
   };
+}
+
+const ANDROID_TEST_FILES = ["src/lib/native-file-save.test.ts"];
+
+/** Hourly sync copies startos scripts.test; keep Android-only unit tests on the command. */
+function withAndroidTests(testScript) {
+  if (!testScript) return testScript;
+  let out = testScript;
+  for (const file of ANDROID_TEST_FILES) {
+    if (out.includes(file)) continue;
+    if (out.includes("--experimental-strip-types --test")) out = `${out} ${file}`;
+    else out = `${out} && node --experimental-strip-types --test ${file}`;
+  }
+  return out;
 }
 
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
@@ -853,12 +868,19 @@ try {
     'from "@/components/native-safe-area"',
     "<NativeSafeArea />",
   ]);
+  assertContains(join(root, "src/components/native-safe-area.tsx"), [
+    'from "@/lib/native-file-save"',
+    "installNativeFileSave()",
+  ]);
   for (const rel of [
     "src/lib/hw/usb-util.ts",
     "src/lib/hw/usb-polyfill.ts",
     "src/lib/bitcoind/native-http.ts",
     "src/lib/native-safe-area.ts",
+    "src/lib/native-file-save.ts",
+    "src/lib/native-file-save.test.ts",
     "src/components/native-safe-area.tsx",
+    "android/app/src/main/java/app/scriptwerk/android/FileSavePlugin.java",
   ]) {
     if (!existsSync(join(root, rel))) throw new Error(`[sync] overlay missing after restore: ${rel}`);
   }
