@@ -128,118 +128,139 @@ export function RotationBanner() {
     toast.success(t("rot.savedTarget", { name }));
   }
 
+  const showNext = !paused && session.step < 6;
+  const hasStepBody =
+    paused ||
+    session.step === 2 ||
+    session.step === 3 ||
+    session.step === 4 ||
+    session.step === 5 ||
+    session.step === 6;
+
   return (
-    <div className="shrink-0 border-b border-border bg-surface px-3 py-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("rot.title")}</p>
-        <Badge variant={paused ? "warn" : "accent"}>{paused ? t("rot.paused") : t("rot.stepN", { n: session.step })}</Badge>
-        <Badge>{loadedLabel}</Badge>
-        <span className="text-2xs text-fg-muted">
-          {session.sourceSnapshot.policyName || t("library.untitled")} → {session.targetName || "—"}
-        </span>
-        <div className="ml-auto flex flex-wrap gap-1.5">
-          {paused ? (
-            <Button type="button" size="sm" onClick={() => resume()}>
-              {t("rot.resume")}
-            </Button>
-          ) : (
-            <Button type="button" size="sm" variant="outline" onClick={() => pause()}>
-              {t("rot.pause")}
-            </Button>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              if (window.confirm(t("rot.cancelConfirm"))) cancel();
-            }}
-          >
-            {t("rot.cancel")}
-          </Button>
-        </div>
-      </div>
-      {paused ? <p className="mt-1 text-xs text-fg-muted">{t("rot.pausedHint")}</p> : null}
-      {!paused && session.step === 2 ? (
-        <div className="mt-2 space-y-1">
-          <p className="text-xs text-fg">
-            {t("rot.replaceProgress", { n: replaced.length, m: session.selected.length })}
-          </p>
-          <p className="text-2xs text-pretty text-fg-muted">{t("rot.replaceHint")}</p>
-          {missingKids.length ? <p className="text-xs text-danger">{t("rot.needChild")}</p> : null}
-          {dups.length ? <p className="text-xs text-danger">{t("rot.dupXpub", { names: dups.join(", ") })}</p> : null}
-        </div>
-      ) : null}
-      {!paused && session.step === 3 ? (
-        <p className="mt-2 text-xs text-fg-muted">
-          {t("rot.editHint")}
-          {stagesChanged ? ` · ${t("rot.stagesChanged")}` : ` · ${t("rot.stagesSame")}`}
-        </p>
-      ) : null}
-      {!paused && session.step === 4 ? (
-        <div className="mt-2 space-y-2">
-          <p className="text-xs text-fg-muted">{t("rot.backupHint")}</p>
-          <ul className="space-y-1 text-xs">
-            <li>{session.savedTarget ? t("rot.checkSaved") : t("rot.checkSave")}</li>
-            <li>{session.exported ? t("rot.checkExported") : t("rot.checkExport")}</li>
-            <li>{session.recoverySheet ? t("rot.checkSheetDone") : t("rot.checkSheet")}</li>
-          </ul>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button type="button" size="sm" onClick={saveTarget}>
-              {t("rot.saveNew")}
-            </Button>
+    <div
+      data-rotation-frame=""
+      className="flex max-h-[min(28rem,52dvh)] min-h-0 w-full shrink flex-col overflow-hidden border-b border-border bg-surface lg:max-h-[min(32rem,58dvh)]"
+    >
+      <div className="shrink-0 px-3 pt-2 pb-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("rot.title")}</p>
+          <Badge variant={paused ? "warn" : "accent"}>{paused ? t("rot.paused") : t("rot.stepN", { n: session.step })}</Badge>
+          <Badge>{loadedLabel}</Badge>
+          <span className="text-2xs text-fg-muted">
+            {session.sourceSnapshot.policyName || t("library.untitled")} → {session.targetName || "—"}
+          </span>
+          <div className="ml-auto flex flex-wrap gap-1.5">
+            {paused ? (
+              <Button type="button" size="sm" onClick={() => resume()}>
+                {t("rot.resume")}
+              </Button>
+            ) : (
+              <Button type="button" size="sm" variant="outline" onClick={() => pause()}>
+                {t("rot.pause")}
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant="ghost"
               onClick={() => {
-                requestExportOpen();
-                markExported();
+                if (window.confirm(t("rot.cancelConfirm"))) cancel();
               }}
             >
-              {t("header.export")}
+              {t("rot.cancel")}
             </Button>
-            <span onClick={() => markRecoverySheet()}>
-              <RecoverySheetButton />
-            </span>
-            <PolicyLibraryButton />
           </div>
-          <p className="text-2xs text-fg-muted">{t("rot.oldSafe", { name: session.sourceSnapshot.policyName || t("library.untitled") })}</p>
+        </div>
+      </div>
+      {hasStepBody ? (
+        <div
+          data-rotation-scroll=""
+          className="sw-scroll min-h-0 flex-[1_1_auto] overflow-y-auto overscroll-contain px-3 pb-2"
+        >
+          {paused ? <p className="text-xs text-fg-muted">{t("rot.pausedHint")}</p> : null}
+          {!paused && session.step === 2 ? (
+            <div className="space-y-1">
+              <p className="text-xs text-fg">
+                {t("rot.replaceProgress", { n: replaced.length, m: session.selected.length })}
+              </p>
+              <p className="text-2xs text-pretty text-fg-muted">{t("rot.replaceHint")}</p>
+              {missingKids.length ? <p className="text-xs text-danger">{t("rot.needChild")}</p> : null}
+              {dups.length ? <p className="text-xs text-danger">{t("rot.dupXpub", { names: dups.join(", ") })}</p> : null}
+            </div>
+          ) : null}
+          {!paused && session.step === 3 ? (
+            <p className="text-xs text-fg-muted">
+              {t("rot.editHint")}
+              {stagesChanged ? ` · ${t("rot.stagesChanged")}` : ` · ${t("rot.stagesSame")}`}
+            </p>
+          ) : null}
+          {!paused && session.step === 4 ? (
+            <div className="space-y-2">
+              <p className="text-xs text-fg-muted">{t("rot.backupHint")}</p>
+              <ul className="space-y-1 text-xs">
+                <li>{session.savedTarget ? t("rot.checkSaved") : t("rot.checkSave")}</li>
+                <li>{session.exported ? t("rot.checkExported") : t("rot.checkExport")}</li>
+                <li>{session.recoverySheet ? t("rot.checkSheetDone") : t("rot.checkSheet")}</li>
+              </ul>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button type="button" size="sm" onClick={saveTarget}>
+                  {t("rot.saveNew")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    requestExportOpen();
+                    markExported();
+                  }}
+                >
+                  {t("header.export")}
+                </Button>
+                <span onClick={() => markRecoverySheet()}>
+                  <RecoverySheetButton />
+                </span>
+                <PolicyLibraryButton />
+              </div>
+              <p className="text-2xs text-fg-muted">{t("rot.oldSafe", { name: session.sourceSnapshot.policyName || t("library.untitled") })}</p>
+            </div>
+          ) : null}
+          {!paused && session.step === 5 ? (
+            <div className="space-y-2">
+              <p className="text-xs text-fg-muted">{t("rot.verifyHint")}</p>
+              <p className="text-2xs text-fg-muted">
+                {session.targetAddresses[0] ? `${t("rot.freshAddr")} #0 ${session.targetAddresses[0]}` : t("rot.needCompile")}
+              </p>
+              <NodeCheckCard />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <HardwareButton />
+                <span className="text-2xs text-fg-muted">{t("rot.usbOptional")}</span>
+              </div>
+              {session.nodeVerified ? <p className="text-xs text-ok">{t("rot.nodeMatch")}</p> : null}
+              {session.usbVerified ? <p className="text-xs text-ok">{t("rot.usbMatch")}</p> : null}
+              <p className="text-xs">
+                {step5Checked(session)
+                  ? t("rot.verified")
+                  : session.verifyOverride
+                    ? t("rot.overrideOn")
+                    : t("rot.verifyNeed")}
+              </p>
+            </div>
+          ) : null}
+          {!paused && session.step === 6 ? (
+            <div className="space-y-1">
+              <p className="text-xs text-pretty text-fg">{t("rot.sweepHint")}</p>
+              <p className="text-2xs text-fg-muted">
+                {t("rot.sweepDest", { n: session.targetAddresses.length })}
+                {session.txids.length ? ` · ${t("rot.txidN", { n: session.txids.length })}` : ""}
+              </p>
+            </div>
+          ) : null}
         </div>
       ) : null}
-      {!paused && session.step === 5 ? (
-        <div className="mt-2 space-y-2">
-          <p className="text-xs text-fg-muted">{t("rot.verifyHint")}</p>
-          <p className="text-2xs text-fg-muted">
-            {session.targetAddresses[0] ? `${t("rot.freshAddr")} #0 ${session.targetAddresses[0]}` : t("rot.needCompile")}
-          </p>
-          <NodeCheckCard />
-          <div className="flex flex-wrap items-center gap-1.5">
-            <HardwareButton />
-            <span className="text-2xs text-fg-muted">{t("rot.usbOptional")}</span>
-          </div>
-          {session.nodeVerified ? <p className="text-xs text-ok">{t("rot.nodeMatch")}</p> : null}
-          {session.usbVerified ? <p className="text-xs text-ok">{t("rot.usbMatch")}</p> : null}
-          <p className="text-xs">
-            {step5Checked(session)
-              ? t("rot.verified")
-              : session.verifyOverride
-                ? t("rot.overrideOn")
-                : t("rot.verifyNeed")}
-          </p>
-        </div>
-      ) : null}
-      {!paused && session.step === 6 ? (
-        <div className="mt-2 space-y-1">
-          <p className="text-xs text-pretty text-fg">{t("rot.sweepHint")}</p>
-          <p className="text-2xs text-fg-muted">
-            {t("rot.sweepDest", { n: session.targetAddresses.length })}
-            {session.txids.length ? ` · ${t("rot.txidN", { n: session.txids.length })}` : ""}
-          </p>
-        </div>
-      ) : null}
-      {!paused && session.step < 6 ? (
-        <div className="mt-2 flex justify-end">
+      {showNext ? (
+        <div data-rotation-footer="" className="flex shrink-0 justify-end border-t border-border bg-surface px-3 py-2">
           <Button
             type="button"
             size="sm"

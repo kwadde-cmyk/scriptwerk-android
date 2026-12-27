@@ -44,6 +44,37 @@
     width: 100%;
     max-width: 100%;
     overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(107 103 96 / 0.5) transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(107 103 96 / 0.5) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgb(107 103 96 / 0.5);
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgb(154 149 140 / 0.7);
+  }
+
+  .sw-scroll {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
   }
 
   body {
