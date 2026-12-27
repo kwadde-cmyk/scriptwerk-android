@@ -31,7 +31,10 @@ import { useStudio } from "@/store/studio";
 type RotationState = {
   session: RotationSession | null;
   startOpen: boolean;
+  startPreset: string | null;
+  startNotice: string | null;
   setStartOpen: (open: boolean) => void;
+  openStartForUnassign: (slotName: string) => void;
   beginDraft: (selected: SelectedRotationKey[], scope: RotationScope) => { ok: true } | { ok: false; error: string };
   cloneAndReplace: () => { ok: true } | { ok: false; error: string };
   syncTargetFromStudio: () => void;
@@ -94,7 +97,12 @@ export const useRotation = create<RotationState>()(
     (set, get) => ({
       session: null,
       startOpen: false,
-      setStartOpen: (startOpen) => set({ startOpen }),
+      startPreset: null,
+      startNotice: null,
+      setStartOpen: (startOpen) =>
+        set(startOpen ? { startOpen: true, startPreset: null, startNotice: null } : { startOpen: false, startPreset: null, startNotice: null }),
+      openStartForUnassign: (slotName) =>
+        set({ startOpen: true, startPreset: slotName, startNotice: "lib.unassignUtxo" }),
       spendability: () => {
         const session = get().session;
         const studio = useStudio.getState();

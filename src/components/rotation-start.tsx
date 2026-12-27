@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { policyIsFrozen } from "@/lib/miniscript/policy-mode";
 import { rotationSpendability } from "@/lib/rotation/spendability";
 import type { KeyReason, RotationScope, SelectedRotationKey } from "@/lib/rotation/types";
@@ -24,7 +24,10 @@ export function RotationStartDialog({
 }) {
   const { t } = useT();
   const open = useRotation((s) => s.startOpen);
+  const startPreset = useRotation((s) => s.startPreset);
+  const startNotice = useRotation((s) => s.startNotice);
   const setStartOpen = useRotation((s) => s.setStartOpen);
+  const activePreset = preset ?? startPreset;
   const beginDraft = useRotation((s) => s.beginDraft);
   const cloneAndReplace = useRotation((s) => s.cloneAndReplace);
   const keys = useStudio((s) => s.keys);
@@ -54,6 +57,14 @@ export function RotationStartDialog({
     });
   }
 
+  useEffect(() => {
+    if (!open) {
+      setPicked({});
+      return;
+    }
+    if (activePreset) setPicked({ [activePreset]: "routine" });
+  }, [open, activePreset]);
+
   function start() {
     if (frozen) return;
     const begun = beginDraft(selected, scope);
@@ -74,7 +85,7 @@ export function RotationStartDialog({
       open={open}
       onOpenChange={(v) => {
         setStartOpen(v);
-        if (v && preset) setPicked({ [preset]: "routine" });
+        if (v && activePreset) setPicked({ [activePreset]: "routine" });
         if (!v) setPicked({});
       }}
     >
@@ -93,6 +104,11 @@ export function RotationStartDialog({
         ) : (
           <>
             <div className="sw-scroll min-h-0 flex-[1_1_auto] space-y-4 overflow-y-auto overscroll-contain pr-1">
+              {startNotice ? (
+                <p className="rounded-md border border-warn/50 bg-warn/10 px-3 py-2 text-xs text-pretty text-warn">
+                  {t(startNotice)}
+                </p>
+              ) : null}
               <section className="space-y-2">
                 <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("rot.pickKeys")}</p>
                 <ul className="space-y-1.5">

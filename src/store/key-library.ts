@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { KeyEntry } from "@/lib/miniscript/keys";
 import {
+  addLibraryKey,
   decodeLibrary,
   encodeLibrary,
   KEY_LIBRARY_STORAGE_KEY,
@@ -15,6 +16,7 @@ import {
   upsertKeyEntries,
   type GlobalKey,
   type KeyStatus,
+  type LibraryKeyDraft,
   type RotationReason,
 } from "@/lib/key-library";
 import { listPolicies } from "@/lib/policy-library";
@@ -27,6 +29,7 @@ type KeyLibraryState = {
   importLibraryText: (text: string) => { ok: true; n: number } | { ok: false; error: string };
   exportLibraryText: () => string;
   patchKey: (id: string, patch: Partial<Pick<GlobalKey, "label" | "note" | "status" | "statusReason" | "walletName">>) => void;
+  addKey: (draft: LibraryKeyDraft) => { ok: true; key: GlobalKey; created: boolean } | { ok: false; error: string };
   deleteKey: (id: string) => void;
   recordRotation: (opts: {
     sourceKeys: readonly KeyEntry[];
@@ -73,6 +76,12 @@ export const useKeyLibrary = create<KeyLibraryState>()(
       },
       exportLibraryText: () => serializeLibraryExport(get().keys),
       patchKey: (id, patch) => set({ keys: updateLibraryKey(get().keys, id, patch) }),
+      addKey: (draft) => {
+        const result = addLibraryKey(get().keys, draft);
+        if (!result.ok) return result;
+        set({ keys: result.library });
+        return { ok: true, key: result.key, created: result.created };
+      },
       deleteKey: (id) => set({ keys: removeLibraryKey(get().keys, id) }),
       recordRotation: (opts) => set({ keys: recordRotationOnLibrary(get().keys, opts) }),
     }),

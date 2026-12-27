@@ -1,6 +1,8 @@
 import { collectKeys, type MsNode } from "./miniscript/ast.ts";
 import {
+  applyKeyMaterial,
   baseKeyName,
+  emptyKey,
   formatFingerprint,
   normalizeKeyEntry,
   type KeyChild,
@@ -599,4 +601,76 @@ export function updateLibraryKey(
 
 export function removeLibraryKey(library: readonly GlobalKey[], id: string): GlobalKey[] {
   return library.filter((k) => k.id !== id).map(cloneGlobalKey);
+}
+
+export type LibraryKeyDraft = {
+  label?: string;
+  fingerprint?: string;
+  derivation?: string;
+  xpub?: string;
+  paste?: string;
+};
+
+export type ParseLibraryKeyDraftResult =
+  | { ok: true; entry: KeyEntry }
+  | { ok: false; error: string };
+
+/** Parse a pasted origin / JSON / xpub plus optional form fields into a filled key entry. */
+export function parseLibraryKeyDraft(draft: LibraryKeyDraft): ParseLibraryKeyDraftResult {
+  const paste = (draft.paste ?? "").trim();
+  let entry = emptyKey("A");
+  if (paste) {
+    const applied = applyKeyMaterial(entry, paste);
+    if (!applied.ok) return applied;
+    entry = applied.key;
+  }
+  const fingerprint = formatFingerprint(draft.fingerprint ?? "") || entry.fingerprint;
+  const derivation =
+    normalizeDerivation(draft.derivation ?? "") || entry.derivation || "48'/0'/0'/2'";
+  const xpubRaw = (draft.xpub ?? "").trim();
+  if (xpubRaw) {
+    const origin = xpubRaw.includes("[")
+      ? xpubRaw
+      : `[${fingerprint || "00000000"}/${derivation}]${xpubRaw}`;
+    const applied = applyKeyMaterial({ ...entry, fingerprint, derivation }, origin);
+    if (!applied.ok) return applied;
+    entry = applied.key;
+  }
+  if (fingerprint) entry = { ...entry, fingerprint };
+  if (derivation) entry = { ...entry, derivation };
+  const label = (draft.label ?? "").trim() || entry.note;
+  entry = { ...entry, note: label, derivation: entry.derivation || "48'/0'/0'/2'" };
+  if (!hasRealMaterial(entry)) return { ok: false, error: "lib.err.noXpub" };
+  return { ok: true, entry };
+}
+
+export type AddLibraryKeyResult =
+  | { ok: true; library: GlobalKey[]; key: GlobalKey; created: boolean }
+  | { ok: false; error: string };
+
+/** Add a key to the global library without assigning it to a wallet slot. */
+export function addLibraryKey(
+  library: readonly GlobalKey[],
+  draft: LibraryKeyDraft,
+  now = Date.now(),
+): AddLibraryKeyResult {
+  const parsed = parseLibraryKeyDraft(draft);
+  if (!parsed.ok) return parsed;
+  const incoming = fromKeyEntry(parsed.entry, now);
+  if (!incoming) return { ok: false, error: "lib.err.noXpub" };
+  const hit = findLibraryKey(library, incoming);
+  if (hit) {
+    const next = updateLibraryKey(library, hit.id, {
+      label: incoming.label || hit.label,
+      note: incoming.note || hit.note,
+    });
+    const key = next.find((k) => k.id === hit.id)!;
+    return { ok: true, library: next, key, created: false };
+  }
+  return {
+    ok: true,
+    library: [...library.map(cloneGlobalKey), incoming],
+    key: incoming,
+    created: true,
+  };
 }

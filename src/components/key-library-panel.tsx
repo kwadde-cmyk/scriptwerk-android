@@ -3,9 +3,11 @@ import {
   applyLibraryKeyToSlot,
   findLibraryKey,
   isRiskyStatus,
+  parseLibraryKeyDraft,
   type GlobalKey,
   type KeyStatus,
 } from "@/lib/key-library";
+import { isLibraryKeyUnused, walletSlotsForLibraryKey } from "@/lib/key-slots";
 import { emptyKey, formatFingerprint, keyIsFilled, type KeyEntry } from "@/lib/miniscript/keys";
 import { useKeyLibrary } from "@/store/key-library";
 import { useStudio } from "@/store/studio";
@@ -21,10 +23,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { FilePick } from "@/components/qr-io";
 import { Tip } from "@/components/ui/tooltip";
+import { KeyDragHandle, useKeyDrag } from "@/components/key-dnd";
 import { useT } from "@/lib/use-t";
-import { Download, Pencil, Trash2 } from "lucide-react";
+import { Download, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 function statusKey(status: KeyStatus): string {
@@ -55,6 +59,14 @@ function libraryMatch(entry: KeyEntry, library: GlobalKey[]): GlobalKey | undefi
   if (!keyIsFilled(entry)) return undefined;
   return findLibraryKey(library, entry);
 }
+
+const emptyDraft = {
+  label: "",
+  fingerprint: "",
+  derivation: "48'/0'/0'/2'",
+  xpub: "",
+  paste: "",
+};
 
 export function KeyLibraryWarning({ keys }: { keys: KeyEntry[] }) {
   const { t } = useT();
@@ -95,12 +107,18 @@ export function KeyLibraryPanel({
   const library = useKeyLibrary((s) => s.keys);
   const exportLibraryText = useKeyLibrary((s) => s.exportLibraryText);
   const importLibraryText = useKeyLibrary((s) => s.importLibraryText);
+  const addKey = useKeyLibrary((s) => s.addKey);
   const patchKey = useKeyLibrary((s) => s.patchKey);
   const deleteKey = useKeyLibrary((s) => s.deleteKey);
   const placeLibraryKey = useStudio((s) => s.placeLibraryKey);
   const [editId, setEditId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [draft, setDraft] = useState(emptyDraft);
+  const [addError, setAddError] = useState<string | null>(null);
   const editing = library.find((k) => k.id === editId) ?? null;
   const dateLocale = locale === "en" ? "en-GB" : "de-DE";
+  const { dragging, dropLibrary } = useKeyDrag();
+  const unassignDrag = dragging?.kind === "slot" && Boolean(dragging.filled);
 
   const sorted = useMemo(
     () =>
@@ -128,8 +146,48 @@ export function KeyLibraryPanel({
     }
   }
 
+  function closeAdd() {
+    setAddOpen(false);
+    setDraft(emptyDraft);
+    setAddError(null);
+  }
+
+  function applyPaste(text: string) {
+    const parsed = parseLibraryKeyDraft({ paste: text });
+    setDraft((cur) => ({
+      ...cur,
+      paste: text,
+      fingerprint: parsed.ok ? parsed.entry.fingerprint || cur.fingerprint : cur.fingerprint,
+      derivation: parsed.ok ? parsed.entry.derivation || cur.derivation : cur.derivation,
+      xpub: parsed.ok ? parsed.entry.xpub || cur.xpub : cur.xpub,
+      label: parsed.ok ? parsed.entry.note || cur.label : cur.label,
+    }));
+    setAddError(null);
+  }
+
+  function submitAdd() {
+    const result = addKey(draft);
+    if (!result.ok) {
+      setAddError(t(result.error));
+      return;
+    }
+    const name = result.key.label || result.key.fingerprint;
+    if (result.created) toast.success(t("lib.added", { name }));
+    else toast.success(t("lib.addExists", { name }));
+    closeAdd();
+  }
+
   return (
-    <div className="mt-3 border-t border-border pt-3">
+    <div
+      data-library-drop="true"
+      className={`mt-3 rounded-md border pt-3 ${
+        unassignDrag
+          ? dropLibrary
+            ? "border-primary bg-primary/10 ring-2 ring-primary"
+            : "border-dashed border-primary/70 bg-primary/5"
+          : "border-transparent"
+      }`}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("lib.title")}</p>
         <span className="text-2xs text-fg-muted">{t("lib.count", { n: library.length })}</span>
@@ -160,60 +218,142 @@ export function KeyLibraryPanel({
               toast.success(t("lib.imported", { n: String(result.n) }));
             }}
           />
+          <Button type="button" variant="outline" size="sm" onClick={() => setAddOpen(true)}>
+            <Plus className="size-3.5" />
+            {t("lib.add")}
+          </Button>
         </div>
       </div>
+      {unassignDrag ? (
+        <p className="mt-2 rounded-md border border-primary/40 bg-elevated px-2.5 py-2 text-xs text-fg">
+          {t("lib.dropUnassign")}
+        </p>
+      ) : null}
       <p className="mt-1 text-2xs text-pretty text-fg-muted">{t("lib.blurb")}</p>
       <p className="mt-0.5 text-2xs text-fg-subtle">{t("lib.privacy")}</p>
       {sorted.length === 0 ? (
         <p className="mt-2 text-xs text-fg-muted">{t("lib.empty")}</p>
       ) : (
         <ul className="mt-2 flex flex-col gap-1.5">
-          {sorted.map((k) => (
-            <li
-              key={k.id}
-              className="flex w-full items-stretch gap-0.5 rounded-md border border-border bg-surface"
-            >
-              <button
-                type="button"
-                onClick={() => pick(k)}
-                className="flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-1.5 text-left"
+          {sorted.map((k) => {
+            const slots = walletSlotsForLibraryKey(walletKeys, k);
+            const unused = isLibraryKeyUnused(walletKeys, k);
+            const label = k.label.trim() || t("keys.unnamed");
+            return (
+              <li
+                key={k.id}
+                className="flex w-full items-stretch gap-0.5 rounded-md border border-border bg-surface"
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-xs">{k.label.trim() || t("keys.unnamed")}</span>
-                  <Badge variant={statusVariant(k.status)}>{t(statusKey(k.status))}</Badge>
-                </span>
-                <span className="font-mono text-2xs text-fg-muted">
-                  {formatFingerprint(k.fingerprint) || "—"}
-                  {k.derivation ? ` · ${k.derivation}` : ""}
-                </span>
-              </button>
-              <Tip label={t("lib.edit")}>
+                <KeyDragHandle
+                  payload={{ kind: "library", id: k.id, label }}
+                  label={t("lib.drag")}
+                />
                 <button
                   type="button"
-                  aria-label={t("lib.edit")}
-                  className="shrink-0 px-2 text-fg-muted hover:text-fg"
-                  onClick={() => setEditId(k.id)}
+                  onClick={() => pick(k)}
+                  className="flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-1.5 text-left"
                 >
-                  <Pencil className="size-3.5" />
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+                    {unused ? (
+                      <Badge variant="default">{t("lib.unused")}</Badge>
+                    ) : (
+                      <Badge variant="ok">{t("lib.usedIn", { slots: slots.join(", ") })}</Badge>
+                    )}
+                    {k.status !== "active" ? (
+                      <Badge variant={statusVariant(k.status)}>{t(statusKey(k.status))}</Badge>
+                    ) : null}
+                  </span>
+                  <span className="font-mono text-2xs text-fg-muted">
+                    {formatFingerprint(k.fingerprint) || "—"}
+                    {k.derivation ? ` · ${k.derivation}` : ""}
+                  </span>
                 </button>
-              </Tip>
-              <Tip label={t("lib.delete")}>
-                <button
-                  type="button"
-                  aria-label={t("lib.delete")}
-                  className="shrink-0 px-2 text-fg-muted hover:text-danger"
-                  onClick={() => {
-                    if (!window.confirm(t("lib.deleteConfirm"))) return;
-                    deleteKey(k.id);
-                  }}
-                >
-                  <Trash2 className="size-3.5" />
-                </button>
-              </Tip>
-            </li>
-          ))}
+                <Tip label={t("lib.edit")}>
+                  <button
+                    type="button"
+                    aria-label={t("lib.edit")}
+                    className="shrink-0 px-2 text-fg-muted hover:text-fg"
+                    onClick={() => setEditId(k.id)}
+                  >
+                    <Pencil className="size-3.5" />
+                  </button>
+                </Tip>
+                <Tip label={t("lib.delete")}>
+                  <button
+                    type="button"
+                    aria-label={t("lib.delete")}
+                    className="shrink-0 px-2 text-fg-muted hover:text-danger"
+                    onClick={() => {
+                      if (!window.confirm(t("lib.deleteConfirm"))) return;
+                      deleteKey(k.id);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </Tip>
+              </li>
+            );
+          })}
         </ul>
       )}
+      <Dialog open={addOpen} onOpenChange={(open) => (open ? setAddOpen(true) : closeAdd())}>
+        <DialogContent className="w-[min(480px,calc(100vw-1.5rem))]">
+          <DialogHeader>
+            <DialogTitle>{t("lib.addTitle")}</DialogTitle>
+            <DialogDescription>{t("lib.addBlurb")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <Label>{t("keys.name")}</Label>
+              <Input
+                value={draft.label}
+                onChange={(e) => setDraft((cur) => ({ ...cur, label: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>{t("lib.addPaste")}</Label>
+              <Textarea
+                value={draft.paste}
+                placeholder={t("lib.addPasteHint")}
+                className="min-h-20"
+                onChange={(e) => applyPaste(e.target.value)}
+              />
+              <FilePick onRead={applyPaste} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label>{t("keys.fp")}</Label>
+                <Input
+                  value={draft.fingerprint}
+                  onChange={(e) => setDraft((cur) => ({ ...cur, fingerprint: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>{t("keys.bip32")}</Label>
+                <Input
+                  value={draft.derivation}
+                  onChange={(e) => setDraft((cur) => ({ ...cur, derivation: e.target.value }))}
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label>xpub</Label>
+              <Input
+                value={draft.xpub}
+                className="font-mono text-xs"
+                onChange={(e) => setDraft((cur) => ({ ...cur, xpub: e.target.value }))}
+              />
+            </div>
+            {addError ? <p className="text-xs text-danger">{addError}</p> : null}
+            <div className="flex justify-end">
+              <Button type="button" onClick={submitAdd}>
+                {t("lib.addSubmit")}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditId(null)}>
         <DialogContent className="w-[min(480px,calc(100vw-1.5rem))]">
           <DialogHeader>

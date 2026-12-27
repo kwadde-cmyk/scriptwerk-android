@@ -40,8 +40,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { KeyRound, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { useRotation } from "@/store/rotation";
-import { replacedKeyNames } from "@/lib/rotation/clone";
 import { KeyLibraryPanel, KeyLibraryWarning, KeyStatusBadge } from "@/components/key-library-panel";
+import { KeyDragHandle, KeyDragProvider, useKeyDrag, type KeyDragPayload, type KeyDropTarget } from "@/components/key-dnd";
+import { applyLibraryKeyToSlot, findLibraryKey, isRiskyStatus, type KeyStatus } from "@/lib/key-library";
+import { activeWalletUtxoCount, planUnassignSlotToLibrary } from "@/lib/key-slots";
+import { compiledForStudio } from "@/lib/miniscript/policy-mode";
+import { checksumOf } from "@/lib/miniscript/checksum";
+import { useKeyLibrary } from "@/store/key-library";
+import { useBitcoind } from "@/store/bitcoind";
 
 export function KeyBoard({ fill = false }: { fill?: boolean }) {
   const { t } = useT();
@@ -60,11 +66,16 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
     [keys, stages, masters],
   );
   const unusedCount = visible.filter((k) => !masters.has(k.name)).length;
-  const session = useRotation((s) => s.session);
   const setStartOpen = useRotation((s) => s.setStartOpen);
-  const replaced = session
-    ? replacedKeyNames(session.sourceSnapshot, keys, session.selected.map((s) => s.name))
-    : [];
+  const openStartForUnassign = useRotation((s) => s.openStartForUnassign);
+  const shiftKeySlots = useStudio((s) => s.shiftKeySlots);
+  const placeLibraryKey = useStudio((s) => s.placeLibraryKey);
+  const clearKeySlot = useStudio((s) => s.clearKeySlot);
+  const library = useKeyLibrary((s) => s.keys);
+  const upsertFromKeys = useKeyLibrary((s) => s.upsertFromKeys);
+  const lastWatch = useBitcoind((s) => s.lastWatch);
+  const lastUtxo = useBitcoind((s) => s.lastUtxo);
+  const studioSnap = useStudio((s) => s);
   const childPresent = visible.reduce((n, k) => n + k.children.filter((c) => c.xpub.trim()).length, 0);
   const childNeeded = reuseKeys
     ? childPresent
@@ -75,7 +86,53 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
     setExpandedId(null);
   }
 
+  function onKeyDrop(payload: KeyDragPayload, target: KeyDropTarget) {
+    if (target.kind === "library") {
+      if (payload.kind !== "slot") return;
+      const slot = visible.find((k) => k.name === payload.name);
+      if (!slot || !keyIsFilled(slot)) return;
+      const compiled = compiledForStudio(studioSnap);
+      const checksum = compiled?.ok ? checksumOf(compiled.descriptor) : "";
+      const utxoCount = activeWalletUtxoCount({ lastWatch, lastUtxo, checksum });
+      const plan = planUnassignSlotToLibrary({
+        keys: visible,
+        library,
+        slotName: slot.name,
+        utxoCount,
+      });
+      if (plan.action === "rotate") {
+        openStartForUnassign(slot.name);
+        return;
+      }
+      if (plan.action !== "clear") return;
+      upsertFromKeys([slot]);
+      clearKeySlot(slot.name);
+      toast.success(t("lib.unassigned", { name: slot.note.trim() || slot.name, slot: slot.name }));
+      return;
+    }
+    if (payload.kind === "slot") {
+      shiftKeySlots(payload.name, target.name);
+      return;
+    }
+    const global = library.find((k) => k.id === payload.id) ?? findLibraryKey(library, { id: payload.id });
+    const slot = visible.find((k) => k.name === target.name);
+    if (!global || !slot) return;
+    placeLibraryKey(applyLibraryKeyToSlot(slot, global), slot.id);
+    const name = global.label || global.fingerprint;
+    if (isRiskyStatus(global.status)) {
+      toast.warning(
+        t("lib.warnPicked", {
+          name,
+          status: t(statusLabel(global.status)),
+        }),
+      );
+    } else {
+      toast.success(t("lib.picked", { name, slot: slot.name }));
+    }
+  }
+
   return (
+    <KeyDragProvider onDrop={onKeyDrop}>
     <div className={fill ? "flex min-h-0 flex-1 flex-col overflow-hidden bg-bg" : "shrink-0 border-b border-border bg-bg"}>
       <div className="flex flex-wrap items-end justify-end gap-3 px-4 pt-3 pb-2">
         <Button
@@ -118,21 +175,6 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
                 reuseOff={!reuseKeys}
                 needsAction={Boolean(keyNeedsAction(k, aliases.get(k.name) ?? [], reuseKeys))}
                 used={masters.has(k.name)}
-                rotateHint={
-                  session?.status === "active" && session.step === 2 && session.selected.some((s) => s.name === k.name)
-                    ? replaced.includes(k.name)
-                      ? "done"
-                      : "need"
-                    : null
-                }
-                onRotate={() => {
-                  if (session?.status === "active" && session.step === 2) {
-                    setDetailsId(k.id);
-                    setExpandedId(k.id);
-                    return;
-                  }
-                  setStartOpen(true);
-                }}
                 childPresent={k.children.filter((c) => c.xpub.trim()).length}
                 childTotal={
                   reuseKeys
@@ -167,7 +209,15 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
       </ScrollArea>
       <KeyImportDialog entry={details} open={Boolean(details)} onOpenChange={(open) => !open && closeDetails()} />
     </div>
+    </KeyDragProvider>
   );
+}
+
+function statusLabel(status: KeyStatus): string {
+  if (status === "rotated") return "lib.status.rotated";
+  if (status === "compromised") return "lib.status.compromised";
+  if (status === "lost") return "lib.status.lost";
+  return "lib.status.active";
 }
 
 function KeyTile({
@@ -177,8 +227,6 @@ function KeyTile({
   reuseOff,
   needsAction,
   used,
-  rotateHint,
-  onRotate,
   childPresent,
   childTotal,
   onToggle,
@@ -190,27 +238,36 @@ function KeyTile({
   reuseOff: boolean;
   needsAction: boolean;
   used: boolean;
-  rotateHint: "need" | "done" | null;
-  onRotate: () => void;
   childPresent: number;
   childTotal: number;
   onToggle: () => void;
   onDelete: () => void;
 }) {
   const { t } = useT();
+  const { dropSlot, dragging } = useKeyDrag();
   const filled = keyIsFilled(entry);
   const role = keyRoleLabel(entry.name);
   const name = entry.note.trim();
   const fp = entry.fingerprint.trim().toLowerCase();
+  const dropActive = Boolean(dragging) && dropSlot === entry.name;
   const tileClass = needsAction
     ? "border-danger/80 bg-danger/10 text-fg hover:bg-danger/15"
     : filled
       ? "border-border-strong bg-surface text-fg hover:bg-elevated"
       : "border-dashed border-border bg-transparent text-fg-muted hover:bg-muted hover:text-fg";
+  const dropClass = dropActive ? "ring-2 ring-primary border-primary bg-primary/10" : "";
+  const dragLabel = name || `${t("keys.unnamed")} ${entry.name}`;
 
   if (!expanded) {
     return (
-      <div className={`flex min-h-10 w-full items-stretch gap-0.5 rounded-md border ${tileClass}`}>
+      <div
+        data-slot-drop={entry.name}
+        className={`flex min-h-10 w-full items-stretch gap-0.5 rounded-md border ${tileClass} ${dropClass}`}
+      >
+        <KeyDragHandle
+          payload={{ kind: "slot", name: entry.name, label: dragLabel, filled }}
+          label={t("keys.drag")}
+        />
         <button
           type="button"
           data-key-tile={entry.name}
@@ -230,22 +287,6 @@ function KeyTile({
           {childTotal > 0 ? <NestedKeyStack present={childPresent} total={childTotal} compact /> : null}
         </button>
         {fp ? <CopyButton value={fp} className="self-center" /> : null}
-        <Tip label={t("rot.entry")}>
-        <button
-          type="button"
-          aria-label={t("rot.entry")}
-          onClick={onRotate}
-          className={
-            rotateHint === "need"
-              ? "shrink-0 px-2 text-warn hover:text-fg"
-              : rotateHint === "done"
-                ? "shrink-0 px-2 text-ok"
-                : "shrink-0 px-2 text-fg-muted hover:text-fg"
-          }
-        >
-          <RefreshCw className="size-3.5" />
-        </button>
-        </Tip>
         <Tip label={t("keys.delete")}>
         <button
           type="button"
@@ -263,15 +304,22 @@ function KeyTile({
   return (
     <div
       data-key-tile={entry.name}
+      data-slot-drop={entry.name}
       data-need-action={needsAction ? "true" : undefined}
-      className={`relative w-full rounded-xl border p-3 text-left transition-colors duration-150 ${tileClass}`}
+      className={`relative w-full rounded-xl border p-3 text-left transition-colors duration-150 ${tileClass} ${dropClass}`}
     >
+      <div className="absolute top-2.5 left-2">
+        <KeyDragHandle
+          payload={{ kind: "slot", name: entry.name, label: dragLabel, filled }}
+          label={t("keys.drag")}
+        />
+      </div>
       <button
         type="button"
         aria-expanded={true}
         aria-label={needsAction ? t("keys.needAction", { name: entry.name }) : undefined}
         onClick={onToggle}
-        className="flex w-full items-baseline justify-between gap-2 text-left"
+        className="flex w-full items-baseline justify-between gap-2 pl-6 text-left"
       >
         <p className="min-w-0 truncate text-sm text-fg">{name || t("keys.unnamed")}</p>
         <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-2xs ${used ? "bg-muted text-fg-subtle" : "text-fg-muted"}`}>
@@ -282,16 +330,6 @@ function KeyTile({
         {childTotal > 0 ? <NestedKeyStack present={childPresent} total={childTotal} compact /> : null}
       </button>
       <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
-      <Tip label={t("rot.entry")}>
-      <button
-        type="button"
-        aria-label={t("rot.entry")}
-        onClick={onRotate}
-        className={rotateHint === "need" ? "text-warn" : rotateHint === "done" ? "text-ok" : "text-fg-muted hover:text-fg"}
-      >
-        <RefreshCw className="size-3.5" />
-      </button>
-      </Tip>
       <Tip label={t("keys.delete")}>
       <button
         type="button"
