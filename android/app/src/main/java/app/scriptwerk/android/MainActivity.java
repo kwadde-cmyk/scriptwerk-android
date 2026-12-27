@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UsbHostPlugin.class);
         registerPlugin(ElectrumHostPlugin.class);
         registerPlugin(SafeAreaPlugin.class);
+        registerPlugin(FileSavePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
