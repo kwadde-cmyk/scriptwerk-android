@@ -19,6 +19,7 @@ import { RecoveryPrintRoot } from "@/components/recovery-sheet";
 import { RotationBanner } from "@/components/rotation-banner";
 import { RotationStartDialog } from "@/components/rotation-start";
 import { useRotation } from "@/store/rotation";
+import { useKeyLibrary } from "@/store/key-library";
 import { AmountUnitSwitch } from "@/components/amount";
 import { NodeAutoSync, NodeDialogHost } from "@/components/node-rpc";
 import { HardwareDialogHost } from "@/components/hardware-usb";
@@ -43,18 +44,24 @@ export function StudioShell() {
       const s = useStudio.getState();
       if (policyIsFrozen(s.policyMode) && s.originalDescriptor) {
         useStudio.setState({ past: [], future: [] });
-        return;
-      }
-      if (s.root) {
+      } else if (s.root) {
         useStudio.setState({ past: [], future: [] });
-        return;
+      } else {
+        if (s.stages?.length) s.setStages(s.stages);
+        else s.setStages(defaultStages());
+        useStudio.setState({ past: [], future: [] });
       }
-      if (s.stages?.length) s.setStages(s.stages);
-      else s.setStages(defaultStages());
-      useStudio.setState({ past: [], future: [] });
+      void Promise.resolve(useKeyLibrary.persist.rehydrate()).then(() => {
+        useKeyLibrary.getState().hydrateAndMigrate();
+      });
     });
     void Promise.resolve(useRotation.persist.rehydrate());
   }, []);
+
+  const studioKeys = useStudio((s) => s.keys);
+  useEffect(() => {
+    useKeyLibrary.getState().upsertFromKeys(studioKeys);
+  }, [studioKeys]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {

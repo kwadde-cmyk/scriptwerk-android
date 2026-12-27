@@ -2,6 +2,8 @@ import { useCallback, useMemo, useState } from "react";
 import { bsmsRecord } from "@/lib/miniscript/compile";
 import { compiledForStudio, policyIsFrozen } from "@/lib/miniscript/policy-mode";
 import { formatKeyList } from "@/lib/miniscript/keys";
+import { isKeyLibraryExport, usedKeysForWallet } from "@/lib/key-library";
+import { useKeyLibrary } from "@/store/key-library";
 import { compileBip388, formatBitboxJson, formatLedgerJson, formatScriptwerkJson, parseScriptwerkBundle, type Bip388CompileResult } from "@/lib/miniscript/bip388";
 import { buildBip329Export, labelConflicts, parseBip329, serializeBip329, storedFromRecords } from "@/lib/bip329";
 import { useStudio } from "@/store/studio";
@@ -64,6 +66,17 @@ export function ImportExportBar() {
       });
       return;
     }
+    if (isKeyLibraryExport(text)) {
+      const result = useKeyLibrary.getState().importLibraryText(text);
+      if (!result.ok) {
+        toast.error(t(result.error));
+        return;
+      }
+      setOpen(false);
+      setPendingImport(null);
+      toast.success(t("lib.imported", { n: String(result.n) }));
+      return;
+    }
     importText(text, labelsMode);
     const err = useStudio.getState().importError;
     if (!err) {
@@ -87,6 +100,16 @@ export function ImportExportBar() {
           okKey: "import.qrOk",
           names: conflicts.map((c) => c.current || c.incoming).filter(Boolean).slice(0, 8),
         });
+        return;
+      }
+      if (isKeyLibraryExport(text)) {
+        const result = useKeyLibrary.getState().importLibraryText(text);
+        if (!result.ok) {
+          toast.error(t(result.error));
+          return;
+        }
+        setOpen(false);
+        toast.success(t("lib.imported", { n: String(result.n) }));
         return;
       }
       importText(text);
@@ -205,6 +228,7 @@ export function ExportDialogHost() {
   const setExportOpen = useExportDialog((s) => s.setOpen);
   const root = useStudio((s) => s.root);
   const keys = useStudio((s) => s.keys);
+  const stages = useStudio((s) => s.stages);
   const reuseKeys = useStudio((s) => s.reuseKeys);
   const network = useStudio((s) => s.network);
   const walletName = useStudio((s) => s.policyName);
@@ -219,10 +243,11 @@ export function ExportDialogHost() {
   const frozen = policyIsFrozen(policyMode);
   const miniscript = compiled?.miniscript ?? "";
   const descriptor = compiled?.ok ? compiled.descriptor : "";
+  const exportKeys = useMemo(() => usedKeysForWallet(keys, stages, root), [keys, stages, root]);
   const bsms = useMemo(() => (descriptor ? bsmsRecord(descriptor) : ""), [descriptor]);
   const bip = useMemo(
-    () => (exportOpen && root ? compileBip388(root, keys, walletName, reuseKeys, outputKind, taprootKeys) : null),
-    [exportOpen, root, keys, walletName, reuseKeys, outputKind, taprootKeys],
+    () => (exportOpen && root ? compileBip388(root, exportKeys, walletName, reuseKeys, outputKind, taprootKeys) : null),
+    [exportOpen, root, exportKeys, walletName, reuseKeys, outputKind, taprootKeys],
   );
 
   function download(filename: string, body: string) {
@@ -241,7 +266,7 @@ export function ExportDialogHost() {
       return;
     }
     const base = exportBase(walletName);
-    download(`${base}.keys.txt`, formatKeyList(keys));
+    download(`${base}.keys.txt`, formatKeyList(exportKeys));
     download(`${base}.miniscript.txt`, `${compiled.miniscript}\n`);
     download(`${base}.descriptor.txt`, `${compiled.descriptor}\n`);
     download(`${base}.bsms`, `${bsmsRecord(compiled.descriptor)}\n`);
@@ -251,7 +276,7 @@ export function ExportDialogHost() {
         name: walletName,
         miniscript: compiled.miniscript,
         descriptor: compiled.descriptor,
-        keys,
+        keys: exportKeys,
         reuseKeys,
         network,
         policyMode,

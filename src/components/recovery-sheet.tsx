@@ -14,6 +14,7 @@ import {
 } from "@/lib/miniscript/keys";
 import { describeStageSlots } from "@/lib/miniscript/stages";
 import { peekChecksum } from "@/lib/policy-library";
+import { usedKeysForWallet } from "@/lib/key-library";
 import { descriptorForBranch } from "@/lib/hw/address-check";
 import { deriveAddressRange } from "@/lib/bitcoind/rpc";
 import { useStudio } from "@/store/studio";
@@ -105,8 +106,10 @@ export function RecoveryPrintRoot() {
 function RecoveryDocument({ print = false }: { print?: boolean }) {
   const { t, locale } = useT();
   const { name: policyName, badge } = usePolicyTitle();
-  const keys = useStudio((s) => s.keys);
+  const rawKeys = useStudio((s) => s.keys);
   const stages = useStudio((s) => s.stages);
+  const root = useStudio((s) => s.root);
+  const keys = useMemo(() => usedKeysForWallet(rawKeys, stages, root), [rawKeys, stages, root]);
   const reuseKeys = useStudio((s) => s.reuseKeys);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
   const nodeStatus = useBitcoind((s) => s.status);

@@ -192,6 +192,7 @@ interface StudioState {
   deleteSelected: () => void;
   patchNode: (id: string, patch: Record<string, unknown>) => void;
   addKey: () => void;
+  placeLibraryKey: (entry: KeyEntry, slotId?: string | null) => string;
   updateKey: (id: string, patch: Partial<KeyEntry>) => void;
   removeKey: (id: string) => void;
   removeUnusedKeys: () => number;
@@ -743,6 +744,56 @@ export const useStudio = create<StudioState>()(
       addKey: () => {
         const names = get().keys.map((k) => k.name);
         mutate({ keys: [...get().keys, emptyKey(nextKeyName(names), get().network)] });
+      },
+      placeLibraryKey: (entry, slotId) => {
+        const keys = get().keys.map(normalizeKeyEntry);
+        const filled = normalizeKeyEntry(entry);
+        if (slotId) {
+          const slot = keys.find((k) => k.id === slotId);
+          if (slot) {
+            mutate({
+              keys: keys.map((k) =>
+                k.id === slotId
+                  ? {
+                      ...k,
+                      fingerprint: filled.fingerprint,
+                      derivation: filled.derivation || k.derivation,
+                      xpub: filled.xpub,
+                      multipath: filled.multipath || k.multipath,
+                      childPath: filled.childPath || k.childPath,
+                      children: filled.children,
+                      note: filled.note || k.note,
+                    }
+                  : k,
+              ),
+            });
+            return slot.name;
+          }
+        }
+        const empty = keys.find((k) => !k.xpub.trim());
+        if (empty) {
+          mutate({
+            keys: keys.map((k) =>
+              k.id === empty.id
+                ? {
+                    ...k,
+                    fingerprint: filled.fingerprint,
+                    derivation: filled.derivation || k.derivation,
+                    xpub: filled.xpub,
+                    multipath: filled.multipath || k.multipath,
+                    childPath: filled.childPath || k.childPath,
+                    children: filled.children,
+                    note: filled.note || k.note,
+                  }
+                : k,
+            ),
+          });
+          return empty.name;
+        }
+        const name = nextKeyName(keys.map((k) => k.name));
+        const created = { ...emptyKey(name, get().network), ...filled, id: emptyKey(name).id, name };
+        mutate({ keys: [...keys, created] });
+        return name;
       },
       updateKey: (id, patch) => {
         mutate({ keys: get().keys.map((k) => (k.id === id ? { ...k, ...patch } : k)) });

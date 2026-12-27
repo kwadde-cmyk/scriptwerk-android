@@ -41,6 +41,7 @@ import { KeyRound, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { useRotation } from "@/store/rotation";
 import { replacedKeyNames } from "@/lib/rotation/clone";
+import { KeyLibraryPanel, KeyLibraryWarning, KeyStatusBadge } from "@/components/key-library-panel";
 
 export function KeyBoard({ fill = false }: { fill?: boolean }) {
   const { t } = useT();
@@ -101,6 +102,7 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
           </Button>
         ) : null}
       </div>
+      <KeyLibraryWarning keys={visible} />
       <ScrollArea className={fill ? "min-h-0 flex-1" : "max-h-40"}>
         <div className="px-4 pb-3">
         {visible.length === 0 ? (
@@ -160,6 +162,7 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
             ))}
           </div>
         )}
+        <KeyLibraryPanel selectedSlotId={expandedId ?? detailsId} walletKeys={visible} />
         </div>
       </ScrollArea>
       <KeyImportDialog entry={details} open={Boolean(details)} onOpenChange={(open) => !open && closeDetails()} />
@@ -221,6 +224,7 @@ function KeyTile({
           <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-2xs ${used ? "bg-muted text-fg-subtle" : "text-fg-muted"}`}>
             {used ? t("keys.inUse") : t("keys.idle")}
           </span>
+          <KeyStatusBadge entry={entry} />
           <span className="shrink-0 font-mono text-2xs text-fg-muted">{fp || "—"}</span>
           <span className={`shrink-0 font-mono text-2xs ${needsAction ? "text-danger" : "text-fg-subtle"}`}>{role}</span>
           {childTotal > 0 ? <NestedKeyStack present={childPresent} total={childTotal} compact /> : null}
@@ -273,6 +277,7 @@ function KeyTile({
         <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-2xs ${used ? "bg-muted text-fg-subtle" : "text-fg-muted"}`}>
           {used ? t("keys.inUse") : t("keys.idle")}
         </span>
+        <KeyStatusBadge entry={entry} />
         <span className={`shrink-0 font-mono text-2xs ${needsAction ? "text-danger" : "text-fg-subtle"}`}>{role}</span>
         {childTotal > 0 ? <NestedKeyStack present={childPresent} total={childTotal} compact /> : null}
       </button>

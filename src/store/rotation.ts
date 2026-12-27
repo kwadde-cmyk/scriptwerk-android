@@ -25,6 +25,7 @@ import type {
   SelectedRotationKey,
 } from "@/lib/rotation/types";
 import { useBitcoind } from "@/store/bitcoind";
+import { persistRotationIfReady } from "@/store/key-library";
 import { useStudio } from "@/store/studio";
 
 type RotationState = {
@@ -227,6 +228,7 @@ export const useRotation = create<RotationState>()(
           next = { ...next, targetAddresses: addrs.length ? addrs : next.targetAddresses };
         }
         set({ session: next });
+        persistRotationIfReady(next);
         loadWallet(next, walletForStep(next.step));
         if (next.step === 6) useBitcoind.getState().setLastWatch(null);
         return { ok: true };
@@ -237,6 +239,7 @@ export const useRotation = create<RotationState>()(
         get().syncTargetFromStudio();
         const next = pauseSession(get().session!);
         set({ session: next });
+        persistRotationIfReady(next);
         loadWallet(next, "source");
       },
       resume: () => {
@@ -254,7 +257,12 @@ export const useRotation = create<RotationState>()(
       markSavedTarget: (id) => {
         const session = get().session;
         if (!session || (session.savedTarget && session.targetSavedId === id)) return;
-        set({ session: { ...session, savedTarget: true, targetSavedId: id } });
+        get().syncTargetFromStudio();
+        const cur = get().session;
+        if (!cur) return;
+        const next = { ...cur, savedTarget: true, targetSavedId: id };
+        set({ session: next });
+        persistRotationIfReady(next);
       },
       markExported: () => {
         const session = get().session;
