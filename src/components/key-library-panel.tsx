@@ -8,6 +8,8 @@ import {
   type KeyStatus,
 } from "@/lib/key-library";
 import { isLibraryKeyUnused, walletSlotsForLibraryKey } from "@/lib/key-slots";
+import { planLockedTapAssign } from "@/lib/wallet-lock";
+import { useWalletLock } from "@/store/wallet-lock";
 import { emptyKey, formatFingerprint, keyIsFilled, type KeyEntry } from "@/lib/miniscript/keys";
 import { useKeyLibrary } from "@/store/key-library";
 import { useStudio } from "@/store/studio";
@@ -111,6 +113,8 @@ export function KeyLibraryPanel({
   const patchKey = useKeyLibrary((s) => s.patchKey);
   const deleteKey = useKeyLibrary((s) => s.deleteKey);
   const placeLibraryKey = useStudio((s) => s.placeLibraryKey);
+  const locked = useWalletLock((s) => s.locked);
+  const openStartForLocked = useRotation((s) => s.openStartForLocked);
   const [editId, setEditId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [draft, setDraft] = useState(emptyDraft);
@@ -137,6 +141,11 @@ export function KeyLibraryPanel({
       selected ??
       walletKeys.find((k) => !k.xpub.trim()) ??
       null;
+    const tap = planLockedTapAssign({ locked, slotName: slot?.name ?? null });
+    if (tap.action === "rotate") {
+      openStartForLocked(tap.slotName, tap.notice);
+      return;
+    }
     const placed = applyLibraryKeyToSlot(slot ?? emptyKey("A"), global);
     const name = placeLibraryKey(placed, slot?.id ?? null);
     if (isRiskyStatus(global.status)) {

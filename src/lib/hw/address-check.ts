@@ -146,6 +146,7 @@ export interface UtxoScanResult {
   scanned?: number;
   coreMatch?: boolean;
   more?: boolean;
+  used?: boolean[][];
 }
 
 export function mergeUtxoResults(a: UtxoScanResult, b: UtxoScanResult): UtxoScanResult {

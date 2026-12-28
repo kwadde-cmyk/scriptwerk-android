@@ -259,4 +259,15 @@ describe("drop a wallet slot onto the global library", () => {
       0,
     );
   });
+
+  it("counts lastUtxo coins when lastWatch is null", () => {
+    assert.equal(
+      activeWalletUtxoCount({
+        lastWatch: null,
+        lastUtxo: { coins: [{}] },
+        checksum: "abcd",
+      }),
+      1,
+    );
+  });
 });

@@ -610,7 +610,7 @@ export async function scanDescriptorUtxos(
     else if (agreed.some((v) => v === true)) coreMatch = true;
   }
   const last = objects[0]?.range[1] ?? -1;
-  return { ...res, scanned: last + 1, coreMatch, more: res.more };
+  return { ...res, scanned: last + 1, coreMatch, more: res.more, used: res.used };
 }
 
 export async function scanWatchWallet(

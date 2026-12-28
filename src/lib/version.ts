@@ -1,1 +1,1 @@
-export const SCRIPTWERK_VERSION = "0.2.6";
+export const SCRIPTWERK_VERSION = "0.2.7";

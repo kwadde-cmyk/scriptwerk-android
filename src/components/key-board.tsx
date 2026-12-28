@@ -46,8 +46,12 @@ import { applyLibraryKeyToSlot, findLibraryKey, isRiskyStatus, type KeyStatus } 
 import { activeWalletUtxoCount, planUnassignSlotToLibrary } from "@/lib/key-slots";
 import { compiledForStudio } from "@/lib/miniscript/policy-mode";
 import { checksumOf } from "@/lib/miniscript/checksum";
+import { planLockedKeyDrop } from "@/lib/wallet-lock";
+import { usageFor } from "@/lib/wallet-usage";
 import { useKeyLibrary } from "@/store/key-library";
 import { useBitcoind } from "@/store/bitcoind";
+import { useWalletLock } from "@/store/wallet-lock";
+import { WalletLockBanner } from "@/components/wallet-lock";
 
 export function KeyBoard({ fill = false }: { fill?: boolean }) {
   const { t } = useT();
@@ -68,6 +72,9 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
   const unusedCount = visible.filter((k) => !masters.has(k.name)).length;
   const setStartOpen = useRotation((s) => s.setStartOpen);
   const openStartForUnassign = useRotation((s) => s.openStartForUnassign);
+  const openStartForLocked = useRotation((s) => s.openStartForLocked);
+  const locked = useWalletLock((s) => s.locked);
+  const usage = useWalletLock((s) => s.usage);
   const shiftKeySlots = useStudio((s) => s.shiftKeySlots);
   const placeLibraryKey = useStudio((s) => s.placeLibraryKey);
   const clearKeySlot = useStudio((s) => s.clearKeySlot);
@@ -87,18 +94,33 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
   }
 
   function onKeyDrop(payload: KeyDragPayload, target: KeyDropTarget) {
+    const lockedPlan = planLockedKeyDrop({ locked, payload, target });
+    if (lockedPlan.action === "block-reorder") {
+      toast.message(t("lock.reorderBlocked"));
+      return;
+    }
+    if (lockedPlan.action === "rotate") {
+      openStartForLocked(lockedPlan.slotName, lockedPlan.notice);
+      return;
+    }
     if (target.kind === "library") {
       if (payload.kind !== "slot") return;
       const slot = visible.find((k) => k.name === payload.name);
       if (!slot || !keyIsFilled(slot)) return;
       const compiled = compiledForStudio(studioSnap);
       const checksum = compiled?.ok ? checksumOf(compiled.descriptor) : "";
-      const utxoCount = activeWalletUtxoCount({ lastWatch, lastUtxo, checksum });
+      const utxoCount = activeWalletUtxoCount({
+        lastWatch,
+        lastUtxo,
+        checksum,
+        usageHasUtxos: usageFor(checksum, usage).hasUtxos,
+      });
       const plan = planUnassignSlotToLibrary({
         keys: visible,
         library,
         slotName: slot.name,
         utxoCount,
+        locked,
       });
       if (plan.action === "rotate") {
         openStartForUnassign(slot.name);
@@ -150,6 +172,7 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
             type="button"
             variant="outline"
             size="sm"
+            disabled={locked}
             onClick={() => {
               const n = removeUnusedKeys();
               if (n) toast.success(t("keys.pruned", { n: String(n) }));
@@ -160,6 +183,7 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
         ) : null}
       </div>
       <KeyLibraryWarning keys={visible} />
+      <WalletLockBanner className="mx-4 mb-2" />
       <ScrollArea className={fill ? "min-h-0 flex-1" : "max-h-40"}>
         <div className="px-4 pb-3">
         {visible.length === 0 ? (
@@ -185,6 +209,10 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
                       )
                 }
                 onDelete={() => {
+                  if (locked) {
+                    openStartForLocked(k.name, "lock.migrateOut");
+                    return;
+                  }
                   const kids = k.children.filter((c) => c.xpub.trim()).length;
                   if (kids && !window.confirm(t("keys.deleteChildren", { n: String(kids) }))) return;
                   useStudio.getState().removeKey(k.id);
@@ -396,6 +424,8 @@ export function KeyReuseControls() {
   const reuseKeys = useStudio((s) => s.reuseKeys);
   const setReuseKeys = useStudio((s) => s.setReuseKeys);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const locked = useWalletLock((s) => s.locked);
+  const blocked = frozen || locked;
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <span className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("keys.section")}</span>
@@ -404,7 +434,7 @@ export function KeyReuseControls() {
         <button
           type="button"
           aria-pressed={!reuseKeys}
-          disabled={frozen}
+          disabled={blocked}
           onClick={() => setReuseKeys(false)}
           className={
             !reuseKeys
@@ -417,7 +447,7 @@ export function KeyReuseControls() {
         <button
           type="button"
           aria-pressed={reuseKeys}
-          disabled={frozen}
+          disabled={blocked}
           onClick={() => setReuseKeys(true)}
           className={
             reuseKeys

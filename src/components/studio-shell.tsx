@@ -21,6 +21,8 @@ import { RotationStartDialog } from "@/components/rotation-start";
 import { useRotation } from "@/store/rotation";
 import { useKeyLibrary } from "@/store/key-library";
 import { AmountUnitSwitch } from "@/components/amount";
+import { WalletLockBanner, WalletLockButton, WalletLockSync, WalletUnlockDialog } from "@/components/wallet-lock";
+import { useWalletLock } from "@/store/wallet-lock";
 import { NodeAutoSync, NodeDialogHost } from "@/components/node-rpc";
 import { HardwareDialogHost } from "@/components/hardware-usb";
 import { Toaster } from "sonner";
@@ -91,6 +93,8 @@ export function StudioShell() {
     <TooltipProvider delayDuration={200}>
       <KeyDatalist />
       <NodeAutoSync />
+      <WalletLockSync />
+      <WalletUnlockDialog />
       <ExportDialogHost />
       <HardwareDialogHost />
       <NodeDialogHost />
@@ -117,6 +121,7 @@ export function StudioShell() {
               </p>
             </div>
             <div className="absolute right-3 bottom-2 left-52 z-20 hidden flex-nowrap items-center justify-end gap-2 overflow-x-auto lg:flex">
+              <WalletLockButton />
               <AmountUnitSwitch />
               <ImportExportBar />
               <OutputSwitch />
@@ -125,6 +130,7 @@ export function StudioShell() {
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 lg:hidden">
+            <WalletLockButton />
             <AmountUnitSwitch />
             <ImportExportBar />
             <OutputSwitch />
@@ -525,6 +531,7 @@ function OutputSwitch() {
   const { t } = useT();
   const kind = useStudio((s) => s.outputKind);
   const setOutputKind = useStudio((s) => s.setOutputKind);
+  const locked = useWalletLock((s) => s.locked);
   return (
     <div role="group" aria-label={t("header.output")} className="flex shrink-0 flex-wrap gap-1.5">
       {(["segwit", "taproot"] as const).map((code) => (
@@ -532,6 +539,7 @@ function OutputSwitch() {
           key={code}
           type="button"
           aria-pressed={kind === code}
+          disabled={locked}
           onClick={() => setOutputKind(code)}
           className={
             kind === code

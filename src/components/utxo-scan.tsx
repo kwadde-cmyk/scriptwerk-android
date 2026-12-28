@@ -5,6 +5,8 @@ import { AmountInline } from "@/components/amount";
 import { scanDescriptorUtxos } from "@/lib/bitcoind/rpc";
 import { useBitcoind } from "@/store/bitcoind";
 import { useStudio } from "@/store/studio";
+import { useWalletLock } from "@/store/wallet-lock";
+import { checksumOf } from "@/lib/miniscript/checksum";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -44,7 +46,7 @@ export function UtxoScanPanel({
       ? { url: node.url, username: node.username, password: node.password }
       : { url: "", username: "", password: "" };
     try {
-      let merged: UtxoScanResult = { height: 0, total: 0, unspents: [] };
+      let merged: UtxoScanResult = { height: 0, total: 0, unspents: [], used: [] };
       for (const chain of [
         { receive: true, change: false },
         { receive: false, change: true },
@@ -59,6 +61,7 @@ export function UtxoScanPanel({
             from,
           });
           merged = mergeUtxoResults(merged, next);
+          merged.used = [...(merged.used ?? []), ...(next.used ?? [])];
           from += n;
           merged.scanned = Math.min(Math.max(merged.scanned ?? 0, from), UTXO_SCAN_CAP);
           setScanned(merged.scanned);
@@ -66,10 +69,13 @@ export function UtxoScanPanel({
           if (!next.more) break;
         }
       }
+      const checksum = checksumOf(compiled.descriptor);
       useBitcoind.getState().setLastUtxo({
         height: merged.height,
+        checksum,
         coins: merged.unspents.map((u) => ({ height: u.height, amount: u.amount })),
       });
+      useWalletLock.getState().observeUtxoScan(checksum, merged);
       if (merged.unspents.length) {
         toast.success(`${t("hw.utxo.found", { n: merged.unspents.length })} · ${formatAmount(merged.total, "btc", "en-US").label}`);
       } else {

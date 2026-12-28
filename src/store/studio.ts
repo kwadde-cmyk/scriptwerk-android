@@ -43,6 +43,7 @@ import { inferSavedOutputKind, inferSavedTaprootKeys, policySig } from "@/lib/po
 import { isLocale, localizeMessage, t, type Locale } from "@/lib/i18n";
 import { isAmountUnit, type AmountUnit } from "@/lib/hw/address-check";
 import { useBitcoind } from "@/store/bitcoind";
+import { walletEditsBlocked } from "@/store/wallet-lock";
 import {
   asStoredLabels,
   labelKey,
@@ -434,7 +435,7 @@ export const useStudio = create<StudioState>()(
       future: [],
       setReuseKeys: (reuseKeys) => {
         const cur = get();
-        if (policyIsFrozen(cur.policyMode)) return;
+        if (policyIsFrozen(cur.policyMode) || walletEditsBlocked()) return;
         const { stages, keys, nesting, network } = cur;
         if (stages.length) {
           mutate({ reuseKeys, ...applyStageTree(stages, keys, network, reuseKeys, nesting) });
@@ -444,7 +445,7 @@ export const useStudio = create<StudioState>()(
       },
       setNesting: (nesting) => {
         const cur = get();
-        if (policyIsFrozen(cur.policyMode)) return;
+        if (policyIsFrozen(cur.policyMode) || walletEditsBlocked()) return;
         const { stages, keys, network, reuseKeys } = cur;
         if (stages.length) {
           mutate(applyStageTree(stages, keys, network, reuseKeys, nesting));
@@ -455,6 +456,7 @@ export const useStudio = create<StudioState>()(
       setOutputKind: (outputKind) => {
         if (!isOutputKind(outputKind)) return;
         const cur = get();
+        if (walletEditsBlocked()) return;
         if (!policyIsFrozen(cur.policyMode)) {
           const pkh = cur.taprootKeys === "pkh" || cur.stages.some((s) => s.hash);
           const taprootKeys = pkh ? "pkh" : "multi_a";
@@ -476,6 +478,7 @@ export const useStudio = create<StudioState>()(
       },
       setPkhFallback: (on) => {
         const cur = get();
+        if (walletEditsBlocked()) return;
         const taprootKeys = on ? "pkh" : "multi_a";
         if (policyIsFrozen(cur.policyMode)) {
           mutate({ taprootKeys });
@@ -496,6 +499,10 @@ export const useStudio = create<StudioState>()(
         }
         const cur = get();
         if (cur.mode === "easy") return;
+        if (walletEditsBlocked()) {
+          mutate({ mode: "easy" });
+          return;
+        }
         if (policyIsFrozen(cur.policyMode)) {
           mutate({ mode: "easy", reuseKeys: cur.reuseKeys, nesting: cur.nesting, maxOlder: cur.maxOlder });
           return;
@@ -516,7 +523,7 @@ export const useStudio = create<StudioState>()(
       setMaxOlder: (n) => {
         const maxOlder = n === 65535 ? 65535 : 65534;
         const cur = get();
-        if (policyIsFrozen(cur.policyMode)) return;
+        if (policyIsFrozen(cur.policyMode) || walletEditsBlocked()) return;
         const { stages, keys, network, reuseKeys, nesting } = cur;
         const next = stages.map((s) =>
           s.lock === "after" ? s : { ...s, delay: Math.min(s.delay, maxOlder) },
@@ -616,6 +623,7 @@ export const useStudio = create<StudioState>()(
           selectedId: get().selectedStageId === id ? get().selectedId : null,
         }),
       undo: () => {
+        if (walletEditsBlocked()) return;
         const cur = get();
         if (!cur.past.length) return;
         const prev = cur.past[cur.past.length - 1]!;
@@ -627,6 +635,7 @@ export const useStudio = create<StudioState>()(
         });
       },
       redo: () => {
+        if (walletEditsBlocked()) return;
         const cur = get();
         if (!cur.future.length) return;
         const next = cur.future[cur.future.length - 1]!;
@@ -638,12 +647,12 @@ export const useStudio = create<StudioState>()(
         });
       },
       setRoot: (root) => {
-        if (policyIsFrozen(get().policyMode)) return;
+        if (policyIsFrozen(get().policyMode) || walletEditsBlocked()) return;
         mutate({ root, selectedId: root?.id ?? null });
       },
       setStages: (stages) => {
         const cur = get();
-        if (policyIsFrozen(cur.policyMode)) return;
+        if (policyIsFrozen(cur.policyMode) || walletEditsBlocked()) return;
         const next = applyStageTree(stages, cur.keys, cur.network, cur.reuseKeys, cur.nesting);
         mutate({
           ...next,
@@ -655,7 +664,7 @@ export const useStudio = create<StudioState>()(
         });
       },
       applyOperator: (opId, params) => {
-        if (policyIsFrozen(get().policyMode)) return;
+        if (policyIsFrozen(get().policyMode) || walletEditsBlocked()) return;
         const node = buildOperator(opId, params);
         const { root, selectedId } = get();
         mutate({
@@ -670,7 +679,7 @@ export const useStudio = create<StudioState>()(
       },
       wrapSelected: (wrap) => {
         const { root, selectedId, policyMode } = get();
-        if (policyIsFrozen(policyMode)) return;
+        if (policyIsFrozen(policyMode) || walletEditsBlocked()) return;
         if (!root || !selectedId) return;
         const target = findNode(root, selectedId);
         if (!target) return;
@@ -686,7 +695,7 @@ export const useStudio = create<StudioState>()(
       },
       unwrapSelected: () => {
         const { root, selectedId, policyMode } = get();
-        if (policyIsFrozen(policyMode)) return;
+        if (policyIsFrozen(policyMode) || walletEditsBlocked()) return;
         if (!root || !selectedId) return;
         const target = findNode(root, selectedId);
         if (!target) return;
@@ -711,7 +720,7 @@ export const useStudio = create<StudioState>()(
       },
       deleteSelected: () => {
         const { root, selectedId, policyMode } = get();
-        if (policyIsFrozen(policyMode)) return;
+        if (policyIsFrozen(policyMode) || walletEditsBlocked()) return;
         if (!root || !selectedId) return;
         if (root.id === selectedId) {
           mutate({
@@ -736,7 +745,7 @@ export const useStudio = create<StudioState>()(
       },
       patchNode: (id, patch) => {
         const { root, policyMode } = get();
-        if (policyIsFrozen(policyMode) || !root) return;
+        if (policyIsFrozen(policyMode) || walletEditsBlocked() || !root) return;
         mutate({
           root: mapNode(root, id, (n) => ({ ...n, ...patch }) as MsNode),
           stages: [],
@@ -746,10 +755,16 @@ export const useStudio = create<StudioState>()(
         });
       },
       addKey: () => {
+        if (walletEditsBlocked()) return;
         const names = get().keys.map((k) => k.name);
         mutate({ keys: [...get().keys, emptyKey(nextKeyName(names), get().network)] });
       },
       placeLibraryKey: (entry, slotId) => {
+        if (walletEditsBlocked()) {
+          const keys = get().keys.map(normalizeKeyEntry);
+          const slot = slotId ? keys.find((k) => k.id === slotId) : keys.find((k) => !k.xpub.trim());
+          return slot?.name ?? "A";
+        }
         const keys = get().keys.map(normalizeKeyEntry);
         const filled = normalizeKeyEntry(entry);
         if (slotId) {
@@ -800,6 +815,7 @@ export const useStudio = create<StudioState>()(
         return name;
       },
       shiftKeySlots: (fromName, toName) => {
+        if (walletEditsBlocked()) return;
         if (!fromName || !toName || fromName === toName) return;
         const stages = get().stages;
         const masters = new Set(stages.flatMap((s) => s.keys));
@@ -813,14 +829,20 @@ export const useStudio = create<StudioState>()(
         mutate({ keys: get().keys.map((k) => byId.get(k.id) ?? k) });
       },
       clearKeySlot: (slotName) => {
+        if (walletEditsBlocked()) return;
         const slot = get().keys.find((k) => k.name === slotName);
         if (!slot?.xpub.trim()) return;
         mutate({ keys: clearNamedSlot(get().keys, slotName) });
       },
       updateKey: (id, patch) => {
+        if (walletEditsBlocked()) {
+          const keys = Object.keys(patch);
+          if (!keys.every((k) => k === "note")) return;
+        }
         mutate({ keys: get().keys.map((k) => (k.id === id ? { ...k, ...patch } : k)) });
       },
       removeKey: (id) => {
+        if (walletEditsBlocked()) return;
         const { keys, stages, reuseKeys, nesting, policyMode } = get();
         const removed = keys.find((k) => k.id === id);
         const nextKeys = keys.filter((k) => k.id !== id);
@@ -845,6 +867,7 @@ export const useStudio = create<StudioState>()(
         );
       },
       removeUnusedKeys: () => {
+        if (walletEditsBlocked()) return 0;
         const { keys, stages } = get();
         const used = new Set(stages.flatMap((s) => s.keys));
         const next = keys.filter((k) => used.has(k.name) || isDerivedAlias(k.name, used));
@@ -854,6 +877,7 @@ export const useStudio = create<StudioState>()(
         return dropped;
       },
       removeChild: (keyId, childId) => {
+        if (walletEditsBlocked()) return;
         mutate({
           keys: get().keys.map((k) => {
             if (k.id !== keyId) return k;
@@ -970,6 +994,10 @@ export const useStudio = create<StudioState>()(
         }
         const keyList = parseKeyList(peeled.body) ?? (peeled.keys.length ? peeled.keys : null);
         if (keyList) {
+          if (walletEditsBlocked()) {
+            set({ importError: t(get().locale, "lock.blocked") });
+            return;
+          }
           mutate({ keys: mergeKeyLists(get().keys, keyList), importError: null });
           dropCoins();
           return;
@@ -990,6 +1018,10 @@ export const useStudio = create<StudioState>()(
         }
       },
       importKeysText: (text) => {
+        if (walletEditsBlocked()) {
+          set({ importError: t(get().locale, "lock.blocked") });
+          return;
+        }
         const keyList = parseKeyList(text);
         if (!keyList) {
           set({ importError: t(get().locale, "import.noXpubs") });
@@ -999,6 +1031,7 @@ export const useStudio = create<StudioState>()(
         mutate({ keys: mergeKeyLists(get().keys, keyList), importError: warn ? t(get().locale, warn) : null });
       },
       importKeyText: (id, text) => {
+        if (walletEditsBlocked()) return t(get().locale, "lock.blocked");
         const target = get().keys.find((k) => k.id === id);
         if (!target) return t(get().locale, "err.noKey");
         const bundle = parseScriptwerkBundle(text);
@@ -1088,6 +1121,7 @@ export const useStudio = create<StudioState>()(
         return warn ? t(get().locale, warn) : null;
       },
       importChildText: (id, text, opts) => {
+        if (walletEditsBlocked()) return t(get().locale, "lock.blocked");
         const target = get().keys.find((k) => k.id === id);
         if (!target) return t(get().locale, "err.noKey");
         const parsed = parseChildKey(normalizeKeyEntry(target), text, opts);
@@ -1117,6 +1151,7 @@ export const useStudio = create<StudioState>()(
         }),
       rebuildAsStages: () => {
         const cur = get();
+        if (walletEditsBlocked()) return;
         if (!policyIsFrozen(cur.policyMode)) return;
         const stages = cur.stages.length ? cur.stages : inferStages(cur.root);
         const next = stages.length ? stages : defaultStages();

@@ -35,6 +35,7 @@ type RotationState = {
   startNotice: string | null;
   setStartOpen: (open: boolean) => void;
   openStartForUnassign: (slotName: string) => void;
+  openStartForLocked: (slotName: string, notice: string) => void;
   beginDraft: (selected: SelectedRotationKey[], scope: RotationScope) => { ok: true } | { ok: false; error: string };
   cloneAndReplace: () => { ok: true } | { ok: false; error: string };
   syncTargetFromStudio: () => void;
@@ -103,6 +104,8 @@ export const useRotation = create<RotationState>()(
         set(startOpen ? { startOpen: true, startPreset: null, startNotice: null } : { startOpen: false, startPreset: null, startNotice: null }),
       openStartForUnassign: (slotName) =>
         set({ startOpen: true, startPreset: slotName, startNotice: "lib.unassignUtxo" }),
+      openStartForLocked: (slotName, notice) =>
+        set({ startOpen: true, startPreset: slotName, startNotice: notice }),
       spendability: () => {
         const session = get().session;
         const studio = useStudio.getState();

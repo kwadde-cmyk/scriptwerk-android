@@ -1,6 +1,7 @@
 import { findNode } from "@/lib/miniscript/ast";
 import { policyIsFrozen } from "@/lib/miniscript/policy-mode";
 import { useStudio } from "@/store/studio";
+import { useWalletLock } from "@/store/wallet-lock";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,7 +15,7 @@ export function NodeInspector() {
   const patchNode = useStudio((s) => s.patchNode);
   const deleteSelected = useStudio((s) => s.deleteSelected);
   const unwrapSelected = useStudio((s) => s.unwrapSelected);
-  const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const frozen = useStudio((s) => policyIsFrozen(s.policyMode)) || useWalletLock((s) => s.locked);
   const node = root && selectedId ? findNode(root, selectedId) : null;
 
   if (!node) {

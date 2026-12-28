@@ -22,6 +22,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useT } from "@/lib/use-t";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { PolicyStatusBanner } from "@/components/interpreter-panel";
+import { WalletLockBanner } from "@/components/wallet-lock";
+import { useWalletLock } from "@/store/wallet-lock";
 
 export function StageBuilder() {
   const { t } = useT();
@@ -33,6 +35,8 @@ export function StageBuilder() {
   const maxOlder = useStudio((s) => s.maxOlder);
   const expert = useStudio((s) => s.mode) === "expert";
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const walletLocked = useWalletLock((s) => s.locked);
+  const locked = frozen || walletLocked;
   const tip = useBitcoind((s) => s.probe?.blocks || s.lastWatch?.height || 0);
 
   const allowSorted = sortedMultiAllowed(stages);
@@ -68,6 +72,7 @@ export function StageBuilder() {
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("stages.title")}</p>
         <p className="mt-1 text-xs text-pretty text-fg-muted">{t(expert ? "stages.blurb" : "stages.blurbEasy")}</p>
         {frozen ? <PolicyStatusBanner className="mt-3" /> : null}
+        {walletLocked ? <WalletLockBanner className="mt-3" /> : null}
       </div>
       <ScrollArea className="min-h-0 flex-1 px-3 pb-4">
         <div className="space-y-3">
@@ -89,19 +94,19 @@ export function StageBuilder() {
                 expert={expert}
                 maxOlder={maxOlder}
                 selected={selectedStageId === s.id}
-                locked={frozen}
+                locked={locked}
                 onSelect={() => selectStage(s.id)}
                 onChange={(next) => {
-                  if (frozen) return;
+                  if (locked) return;
                   patch(s.id, () => next);
                 }}
                 onRemove={() => {
-                  if (frozen) return;
+                  if (locked) return;
                   setStages(stages.filter((x) => x.id !== s.id));
                 }}
               />
             ))}
-          {frozen ? null : (
+          {locked ? null : (
           <Button variant="outline" className="w-full" onClick={addStage}>
             <Plus /> {stages.length ? t("stages.addLocked") : t("stages.add")}
           </Button>
@@ -119,6 +124,8 @@ function PkhFallbackToggle() {
   const stages = useStudio((s) => s.stages);
   const setPkhFallback = useStudio((s) => s.setPkhFallback);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const walletLocked = useWalletLock((s) => s.locked);
+  const blocked = frozen || walletLocked;
   const pkhOn = kind === "taproot" ? taprootKeys === "pkh" : stages.some((s) => s.hash);
   return (
     <div>
@@ -128,7 +135,7 @@ function PkhFallbackToggle() {
         <button
           type="button"
           aria-pressed={!pkhOn}
-          disabled={frozen}
+          disabled={blocked}
           onClick={() => setPkhFallback(false)}
           className={
             !pkhOn
@@ -141,7 +148,7 @@ function PkhFallbackToggle() {
         <button
           type="button"
           aria-pressed={pkhOn}
-          disabled={frozen}
+          disabled={blocked}
           onClick={() => setPkhFallback(true)}
           className={
             pkhOn
@@ -164,8 +171,11 @@ export function ExpertPolicySettings() {
   const maxOlder = useStudio((s) => s.maxOlder);
   const setMaxOlder = useStudio((s) => s.setMaxOlder);
   const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const walletLocked = useWalletLock((s) => s.locked);
+  const blocked = frozen || walletLocked;
   return (
     <div className="space-y-3">
+      <WalletLockBanner />
       <PkhFallbackToggle />
       <div>
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("stages.maxOlder")}</p>
@@ -174,7 +184,7 @@ export function ExpertPolicySettings() {
           <button
             type="button"
             aria-pressed={maxOlder === 65534}
-            disabled={frozen}
+            disabled={blocked}
             onClick={() => setMaxOlder(65534)}
             className={
               maxOlder === 65534
@@ -187,7 +197,7 @@ export function ExpertPolicySettings() {
           <button
             type="button"
             aria-pressed={maxOlder === 65535}
-            disabled={frozen}
+            disabled={blocked}
             onClick={() => setMaxOlder(65535)}
             className={
               maxOlder === 65535
@@ -207,7 +217,7 @@ export function ExpertPolicySettings() {
             <button
               type="button"
               aria-pressed={nesting === "late"}
-              disabled={frozen}
+              disabled={blocked}
               onClick={() => setNesting("late")}
               className={
                 nesting === "late"
@@ -220,7 +230,7 @@ export function ExpertPolicySettings() {
             <button
               type="button"
               aria-pressed={nesting === "early"}
-              disabled={frozen}
+              disabled={blocked}
               onClick={() => setNesting("early")}
               className={
                 nesting === "early"

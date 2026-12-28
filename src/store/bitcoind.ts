@@ -31,7 +31,7 @@ interface BitcoindState {
   probe: NodeProbe | null;
   trace: DiagReport | null;
   lastCheck: NodeCheck | null;
-  lastUtxo: { height: number; coins: { height: number; amount: number }[] } | null;
+  lastUtxo: { height: number; coins: { height: number; amount: number }[]; checksum?: string } | null;
   lastWatch: WatchSnapshot | null;
   error: string | null;
   checking: boolean;
@@ -44,7 +44,7 @@ interface BitcoindState {
   disconnect: () => void;
   validate: (descriptor: string, network?: "mainnet") => Promise<void>;
   scanWatch: (descriptor: string, opts?: { count?: number }) => Promise<WatchSnapshot | null>;
-  setLastUtxo: (u: { height: number; coins: { height: number; amount: number }[] } | null) => void;
+  setLastUtxo: (u: { height: number; coins: { height: number; amount: number }[]; checksum?: string } | null) => void;
   setLastWatch: (w: WatchSnapshot | null) => void;
 }
 
@@ -348,6 +348,7 @@ export const useBitcoind = create<BitcoindState>()(
               from += n;
               merged.scanned = Math.min(from, UTXO_SCAN_CAP);
               get().setLastWatch(merged);
+              void import("@/store/wallet-lock").then((m) => m.useWalletLock.getState().observeWatch(merged));
               if (!next.more) break;
             }
           }
@@ -358,13 +359,19 @@ export const useBitcoind = create<BitcoindState>()(
           throw e;
         }
       },
-      setLastWatch: (w) =>
+      setLastWatch: (w) => {
         set({
           lastWatch: w,
           lastUtxo: w
-            ? { height: w.height, coins: w.unspents.map((u) => ({ height: u.height, amount: u.amount })) }
+            ? {
+                height: w.height,
+                checksum: w.checksum,
+                coins: w.unspents.map((u) => ({ height: u.height, amount: u.amount })),
+              }
             : null,
-        }),
+        });
+        if (w) void import("@/store/wallet-lock").then((m) => m.useWalletLock.getState().observeWatch(w));
+      },
     }),
     {
       name: "scriptwerk-bitcoind-v3",

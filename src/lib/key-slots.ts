@@ -105,21 +105,31 @@ export function clearNamedSlot(keys: readonly KeyEntry[], slotName: string): Key
 /** Count UTXOs that belong to the active wallet. A scan for another checksum does not count. */
 export function activeWalletUtxoCount(opts: {
   lastWatch?: { checksum?: string; unspents?: readonly unknown[] } | null;
-  lastUtxo?: { coins?: readonly unknown[] } | null;
+  lastUtxo?: { checksum?: string; coins?: readonly unknown[] } | null;
   checksum?: string | null;
+  usageHasUtxos?: boolean;
 }): number {
-  const checksum = (opts.checksum ?? "").trim();
+  const checksum = (opts.checksum ?? "").trim().toLowerCase();
   const watch = opts.lastWatch;
   if (watch) {
-    const watchSum = (watch.checksum ?? "").trim();
+    const watchSum = (watch.checksum ?? "").trim().toLowerCase();
     if (!checksum || !watchSum || watchSum === checksum) {
-      return watch.unspents?.length ?? 0;
+      const n = watch.unspents?.length ?? 0;
+      if (n) return n;
     }
   }
-  if (!watch || (checksum && watch.checksum && watch.checksum !== checksum)) {
-    return 0;
+  const utxo = opts.lastUtxo;
+  if (utxo) {
+    const utxoSum = (utxo.checksum ?? "").trim().toLowerCase();
+    const watchSum = (watch?.checksum ?? "").trim().toLowerCase();
+    const watchMismatch = Boolean(watch && checksum && watchSum && watchSum !== checksum);
+    if (!watchMismatch && (!checksum || !utxoSum || utxoSum === checksum)) {
+      const n = utxo.coins?.length ?? 0;
+      if (n) return n;
+    }
   }
-  return opts.lastUtxo?.coins?.length ?? 0;
+  if (opts.usageHasUtxos) return 1;
+  return 0;
 }
 
 export type UnassignSlotPlan =
@@ -153,6 +163,7 @@ export function planUnassignSlotToLibrary(opts: {
   library: readonly GlobalKey[];
   slotName: string;
   utxoCount: number;
+  locked?: boolean;
   now?: number;
 }): UnassignSlotPlan {
   const keys = opts.keys.map(normalizeKeyEntry);
@@ -161,7 +172,7 @@ export function planUnassignSlotToLibrary(opts: {
   if (!slot || !keyIsFilled(slot)) {
     return { action: "noop", keys, library, slotName: opts.slotName };
   }
-  if (opts.utxoCount > 0) {
+  if (opts.locked || opts.utxoCount > 0) {
     return {
       action: "rotate",
       keys,

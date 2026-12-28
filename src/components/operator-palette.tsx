@@ -3,6 +3,7 @@ import { OPERATORS, WRAPPERS, type OperatorDef } from "@/lib/miniscript/operator
 import { delayPresets } from "@/lib/miniscript/stages";
 import { policyIsFrozen } from "@/lib/miniscript/policy-mode";
 import { useStudio } from "@/store/studio";
+import { useWalletLock } from "@/store/wallet-lock";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import {
@@ -24,7 +25,7 @@ export function OperatorPalette({ embedded = false }: { embedded?: boolean }) {
   const applyOperator = useStudio((s) => s.applyOperator);
   const wrapSelected = useStudio((s) => s.wrapSelected);
   const keys = useStudio((s) => s.keys);
-  const frozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const frozen = useStudio((s) => policyIsFrozen(s.policyMode)) || useWalletLock((s) => s.locked);
   const [pending, setPending] = useState<OperatorDef | null>(null);
 
   const groups = useMemo(() => {
