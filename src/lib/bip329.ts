@@ -246,6 +246,20 @@ export function coinLabel(
   return coinLabelSource(labels, txid, vout, address).label;
 }
 
+/** Address tag (`addr`) and coin tag (`output` / `txid:vout`) for one UTXO. Missing labels stay empty. */
+export function utxoPickerLabels(
+  labels: Record<string, StoredLabel>,
+  txid: string,
+  vout: number,
+  address?: string,
+): { addr: string; output: string } {
+  const addr = (address || "").trim();
+  return {
+    addr: addr ? labelText(labels, "addr", addr) : "",
+    output: labelText(labels, "output", `${txid.trim()}:${vout}`),
+  };
+}
+
 export function buildBip329Export(opts: {
   labels: Record<string, StoredLabel>;
   origin?: string;

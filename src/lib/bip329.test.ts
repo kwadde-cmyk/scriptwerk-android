@@ -6,6 +6,7 @@ import {
   coinLabel,
   coinLabelSource,
   labelKey,
+  utxoPickerLabels,
   mergeLabels,
   parseBip329,
   serializeBip329,
@@ -92,6 +93,18 @@ describe("BIP-329", () => {
     );
     assert.equal(coinLabel(next, "aa", 0, "bc1qaa"), "This coin");
     assert.equal(coinLabel(next, "bb", 1, "bc1qaa"), "Rent");
+  });
+
+  it("returns address and output labels separately for the UTXO picker", () => {
+    const labels = asStoredLabels({
+      "addr:bc1qaa": { type: "addr", ref: "bc1qaa", label: "Rent" },
+      "output:aa:0": { type: "output", ref: "aa:0", label: "January" },
+      "tx:aa": { type: "tx", ref: "aa", label: "Payroll tx" },
+    });
+    assert.deepEqual(utxoPickerLabels(labels, "AA", 0, "bc1qaa"), { addr: "Rent", output: "January" });
+    assert.deepEqual(utxoPickerLabels(labels, "bb", 1, "bc1qaa"), { addr: "Rent", output: "" });
+    assert.deepEqual(utxoPickerLabels(labels, "aa", 0, ""), { addr: "", output: "January" });
+    assert.deepEqual(utxoPickerLabels({}, "aa", 0, "bc1qaa"), { addr: "", output: "" });
   });
 
   it("exports labeled addresses, outputs and xpubs", () => {
