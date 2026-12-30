@@ -24,7 +24,7 @@
     "start": "node scripts/host.mjs",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
-    "test": "node --test 'scripts/**/*.test.mjs' && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/auth/gate-identity.test.ts src/lib/bip329.test.ts src/lib/bitcoind/bitcoind.test.ts src/lib/bitcoind/derive-local.test.ts src/lib/hw/usb-kind.test.ts src/lib/key-library.test.ts src/lib/key-slots.test.ts src/lib/miniscript/miniscript.test.ts src/lib/miniscript/recovery-select.test.ts src/lib/rotation/rotation.test.ts src/lib/tx/psbt.test.ts src/lib/wallet-lock.test.ts src/lib/native-file-save.test.ts",
+    "test": "node --test scripts/android-sync-tests.test.mjs scripts/browser-smoke-verdict.test.mjs scripts/grok-pwa-plugin.test.mjs scripts/migration-plan.test.mjs scripts/native-rpc-error.test.mjs scripts/preview.test.mjs scripts/sign-out-plan.test.mjs && node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/auth/gate-identity.test.ts src/lib/bip329.test.ts src/lib/bitcoind/bitcoind.test.ts src/lib/bitcoind/derive-local.test.ts src/lib/hw/usb-kind.test.ts src/lib/key-library.test.ts src/lib/key-slots.test.ts src/lib/miniscript/miniscript.test.ts src/lib/miniscript/recovery-select.test.ts src/lib/rotation/rotation.test.ts src/lib/tx/psbt.test.ts src/lib/wallet-lock.test.ts src/lib/native-file-save.test.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "build:apk-web": "node scripts/with-app-env.mjs npx vite build --config vite.apk.config.ts",
