@@ -612,16 +612,64 @@ function mergePackage(webPkg, androidPkg) {
 
 const ANDROID_TEST_FILES = ["src/lib/native-file-save.test.ts"];
 
+/**
+ * startos tests that read `.grok/` (skills + app-env.json). This repo gitignores
+ * `.grok/` and the sync never copies it, so those files are absent on Android.
+ * Exclude those test files from `scripts.test` so the synced test sources stay
+ * untouched and startos can keep asserting its own tree.
+ */
+const ANDROID_EXCLUDED_SCRIPT_TESTS = [
+  "scripts/brand-check.test.mjs",
+  "scripts/check-auth-invariant.test.mjs",
+  "scripts/with-app-env.test.mjs",
+  "scripts/write-atomic.test.mjs",
+];
+
+const SCRIPT_TEST_GLOB = /(['"]?)scripts\/\*\*\/\*\.test\.mjs\1/g;
+
+function androidScriptTests() {
+  const dir = join(root, "scripts");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".test.mjs"))
+    .map((name) => `scripts/${name}`)
+    .filter((rel) => !ANDROID_EXCLUDED_SCRIPT_TESTS.includes(rel))
+    .sort();
+}
+
+/** Drop `.grok`-dependent startos script tests from the copied `scripts.test`. */
+function withoutExcludedScriptTests(testScript) {
+  let out = testScript.replace(SCRIPT_TEST_GLOB, androidScriptTests().join(" "));
+  for (const file of ANDROID_EXCLUDED_SCRIPT_TESTS) {
+    out = out.split(` ${file}`).join("").split(file).join("");
+  }
+  return out.replace(/[ \t]{2,}/g, " ").replace(/ +&&/g, " &&").trim();
+}
+
 /** Hourly sync copies startos scripts.test; keep Android-only unit tests on the command. */
 function withAndroidTests(testScript) {
   if (!testScript) return testScript;
-  let out = testScript;
+  let out = withoutExcludedScriptTests(testScript);
   for (const file of ANDROID_TEST_FILES) {
     if (out.includes(file)) continue;
     if (out.includes("--experimental-strip-types --test")) out = `${out} ${file}`;
     else out = `${out} && node --experimental-strip-types --test ${file}`;
   }
   return out;
+}
+
+function assertAndroidTestScript(pkg) {
+  const testScript = pkg?.scripts?.test || "";
+  const missing = ANDROID_TEST_FILES.filter((file) => !testScript.includes(file));
+  const leaked = ANDROID_EXCLUDED_SCRIPT_TESTS.filter((file) => testScript.includes(file));
+  if (missing.length || leaked.length || testScript.includes("scripts/**/*.test.mjs")) {
+    throw new Error(
+      `[sync] package.json scripts.test is not Android-safe:` +
+        (missing.length ? ` missing ${missing.join(", ")}` : "") +
+        (leaked.length ? ` still runs ${leaked.join(", ")}` : "") +
+        (testScript.includes("scripts/**/*.test.mjs") ? " still uses the startos scripts glob" : ""),
+    );
+  }
 }
 
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
@@ -752,6 +800,16 @@ try {
   const shaChanged = webSha !== prevSha;
   if (!shaChanged && !FORCE) {
     console.log(`[sync] already at web ${webSha.slice(0, 7)} — nothing to do`);
+    // Same SHA still rewrites scripts.test: a previous Android checkout may
+    // still carry the startos glob, which would re-run the .grok-dependent files.
+    const pkgPath = join(root, "package.json");
+    const pkg = readJson(pkgPath);
+    const nextTest = withAndroidTests(pkg.scripts?.test);
+    if (pkg.scripts?.test !== nextTest) {
+      pkg.scripts = { ...pkg.scripts, test: nextTest };
+      writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+    }
+    assertAndroidTestScript(readJson(pkgPath));
     syncLockfile();
     process.exit(0);
   }
@@ -817,6 +875,7 @@ try {
   const androidPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const mergedPkg = mergePackage(webPkg, androidPkg);
   writeFileSync(join(root, "package.json"), `${JSON.stringify(mergedPkg, null, 2)}\n`);
+  assertAndroidTestScript(mergedPkg);
   const depDiff = webDepMismatches(webPkg, mergedPkg);
   if (depDiff.length) {
     throw new Error(`[sync] package.json lost startos deps (Capacitor excluded):\n  ${depDiff.join("\n  ")}`);
