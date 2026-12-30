@@ -183,9 +183,9 @@ export function KeyBoard({ fill = false }: { fill?: boolean }) {
         ) : null}
       </div>
       <KeyLibraryWarning keys={visible} />
-      <WalletLockBanner className="mx-4 mb-2" />
       <ScrollArea className={fill ? "min-h-0 flex-1" : "max-h-40"}>
         <div className="px-4 pb-3">
+        <WalletLockBanner className="mb-2" />
         {visible.length === 0 ? (
           <p className="py-2 text-xs text-fg-muted">{t("keys.empty")}</p>
         ) : (

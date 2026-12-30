@@ -72,10 +72,10 @@ export function StageBuilder() {
         <p className="text-2xs font-medium tracking-[0.14em] text-fg-subtle uppercase">{t("stages.title")}</p>
         <p className="mt-1 text-xs text-pretty text-fg-muted">{t(expert ? "stages.blurb" : "stages.blurbEasy")}</p>
         {frozen ? <PolicyStatusBanner className="mt-3" /> : null}
-        {walletLocked ? <WalletLockBanner className="mt-3" /> : null}
       </div>
       <ScrollArea className="min-h-0 flex-1 px-3 pb-4">
         <div className="space-y-3">
+          {walletLocked ? <WalletLockBanner /> : null}
           {stages.length === 0 ? (
             <p className="px-1 text-xs text-fg-muted">{t(frozen ? "stages.locked" : "stages.empty")}</p>
           ) : null}
