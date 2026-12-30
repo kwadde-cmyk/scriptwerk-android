@@ -610,7 +610,7 @@ function mergePackage(webPkg, androidPkg) {
   };
 }
 
-const ANDROID_TEST_FILES = ["src/lib/native-file-save.test.ts"];
+const ANDROID_TEST_FILES = ["src/lib/native-file-save.test.ts", "src/lib/bitcoind/native-electrum.test.ts"];
 
 /**
  * startos tests that read `.grok/` (skills + app-env.json). This repo gitignores
@@ -756,6 +756,37 @@ function syncLockfile() {
   }
 }
 
+/** Non-breaking: scripts/ is not copied from startos, so warn when Android overlays lag. */
+function warnAndroidScriptDrift() {
+  const checks = [
+    [
+      "scripts/electrum-proxy.mjs",
+      [
+        "function hostAllowed",
+        "export async function expandDescriptorSpots",
+        "blockchain.scripthash.get_history",
+        "export async function lookupElectrumPing",
+        "hw.utxo.lanOnly",
+      ],
+    ],
+    ["scripts/bitcoind-proxy.mjs", ["ALLOWED_METHODS", "method not allowed"]],
+    [
+      "src/lib/bitcoind/native-electrum.ts",
+      ["mapElectrumScan", "groupUsedFlags", "tapInternal", "blockchain.scripthash.get_history"],
+    ],
+  ];
+  for (const [rel, needles] of checks) {
+    const file = join(root, rel);
+    if (!existsSync(file)) {
+      console.warn(`[sync] overlay drift: missing ${rel}`);
+      continue;
+    }
+    const src = readFileSync(file, "utf8");
+    const missing = needles.filter((n) => !src.includes(n));
+    if (missing.length) console.warn(`[sync] overlay drift in ${rel}: missing ${missing.join(", ")}`);
+  }
+}
+
 function readPrevSha() {
   const p = join(root, ".web-upstream");
   if (!existsSync(p)) return "";
@@ -810,6 +841,7 @@ try {
       writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
     }
     assertAndroidTestScript(readJson(pkgPath));
+    warnAndroidScriptDrift();
     syncLockfile();
     process.exit(0);
   }
@@ -938,12 +970,15 @@ try {
     "src/lib/native-safe-area.ts",
     "src/lib/native-file-save.ts",
     "src/lib/native-file-save.test.ts",
+    "src/lib/bitcoind/native-electrum.ts",
+    "src/lib/bitcoind/native-electrum.test.ts",
     "src/components/native-safe-area.tsx",
     "android/app/src/main/java/app/scriptwerk/android/FileSavePlugin.java",
   ]) {
     if (!existsSync(join(root, rel))) throw new Error(`[sync] overlay missing after restore: ${rel}`);
   }
 
+  warnAndroidScriptDrift();
   console.log(
     `[sync] web ${webSha.slice(0, 7)} → APK ${ver.name} (${ver.code})${shaChanged ? "" : " [same sha, versionCode kept]"}`,
   );
