@@ -109,7 +109,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.ver.outputs.build == 'true'
 
       - uses: android-actions/setup-android@v4
         if: steps.ver.outputs.build == 'true'
