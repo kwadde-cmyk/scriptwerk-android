@@ -25,6 +25,10 @@ test("Android npm test skips .grok-dependent startos script tests", () => {
   }
   assert.equal(testScript.includes("scripts/grok-pwa-plugin.test.mjs"), true);
   assert.equal(testScript.includes("src/lib/native-file-save.test.ts"), true);
+  assert.equal(testScript.includes("src/lib/bitcoind/native-electrum.test.ts"), true);
+  assert.equal(testScript.includes("scripts/electrum-scan.test.mjs"), true);
+  assert.match(sync, /src\/lib\/bitcoind\/native-electrum\.test\.ts/);
+  assert.match(sync, /function warnAndroidScriptDrift/);
   assert.match(sync, /function withAndroidTests/);
   assert.match(sync, /function withoutExcludedScriptTests/);
   assert.match(sync, /assertAndroidTestScript/);

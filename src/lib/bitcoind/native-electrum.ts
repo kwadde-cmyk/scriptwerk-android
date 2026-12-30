@@ -9,6 +9,8 @@ import {
   scripthashForAddress,
   type ElectrumTarget,
 } from "../electrum.ts";
+import { taggedHash } from "../tx/sha256.ts";
+import type { ScriptSpot, TapLeaf } from "../tx/psbt.ts";
 import { nativeRpcAvailable, withDeadline } from "./native-http.ts";
 
 type ElectrumCall = { method: string; params: unknown[] };
@@ -43,17 +45,27 @@ type ElectrumHostPlugin = {
   }) => Promise<{ ok?: boolean; results?: unknown[]; error?: string; detail?: string }>;
 };
 
-export function mapElectrumUnspents(
-  hashes: { address: string; scripthash: string }[],
-  rows: unknown[],
-): UtxoScanResult {
+export type ElectrumHash = { address: string; scripthash: string };
+
+export type ElectrumScanMapped = {
+  height: number;
+  total: number;
+  unspents: UtxoScanResult["unspents"];
+  usedFlat: boolean[];
+};
+
+/** Map Electrum listunspent + get_history rows onto UTXOs and per-address used flags. */
+export function mapElectrumScan(hashes: ElectrumHash[], rows: unknown[]): ElectrumScanMapped {
   const head = rows[0];
   const chainHeight =
     Number(head && typeof head === "object" && head !== null && "height" in head ? (head as { height?: number }).height : head) ||
     0;
   const unspents: UtxoScanResult["unspents"] = [];
-  hashes.forEach((h, i) => {
-    const list = Array.isArray(rows[i + 1]) ? (rows[i + 1] as Array<{ tx_hash?: string; tx_pos?: number; value?: number; height?: number }>) : [];
+  const usedFlat = hashes.map((h, i) => {
+    const list = Array.isArray(rows[i + 1])
+      ? (rows[i + 1] as Array<{ tx_hash?: string; tx_pos?: number; value?: number; height?: number }>)
+      : [];
+    const hist = rows[1 + hashes.length + i];
     for (const u of list) {
       const sats = Number(u.value) || 0;
       unspents.push({
@@ -65,12 +77,36 @@ export function mapElectrumUnspents(
         desc: h.address,
       });
     }
+    return list.length > 0 || (Array.isArray(hist) && hist.length > 0);
   });
   return {
     height: chainHeight,
     total: unspents.reduce((s, u) => s + u.amount, 0),
     unspents,
+    usedFlat,
   };
+}
+
+/** Keep the older unspent-only mapper; scans that need the wallet lock should use mapElectrumScan. */
+export function mapElectrumUnspents(hashes: ElectrumHash[], rows: unknown[]): UtxoScanResult {
+  const scanned = mapElectrumScan(hashes, rows);
+  return {
+    height: scanned.height,
+    total: scanned.total,
+    unspents: scanned.unspents,
+  };
+}
+
+/** Split a flat used[] from Electrum into the boolean[][] groups shared scan code expects. */
+export function groupUsedFlags(spans: readonly number[], flatUsed: readonly boolean[]): boolean[][] {
+  const used: boolean[][] = [];
+  let off = 0;
+  for (const n of spans) {
+    const len = Math.max(0, Math.floor(Number(n) || 0));
+    used.push(flatUsed.slice(off, off + len).map(Boolean));
+    off += len;
+  }
+  return used;
 }
 
 function assertNativeTarget(server: string): ElectrumTarget {
@@ -206,44 +242,168 @@ function asHex(value: unknown): string {
   return "";
 }
 
+function bytesOf(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === "string") {
+    const hex = value.replace(/^0x/i, "");
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+  return new Uint8Array();
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function compactSize(n: number): Uint8Array {
+  if (n < 0xfd) return Uint8Array.of(n);
+  if (n <= 0xffff) return Uint8Array.of(0xfd, n & 0xff, (n >> 8) & 0xff);
+  return Uint8Array.of(0xfe, n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >> 24) & 0xff);
+}
+
+function cmpBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) return (a[i] ?? 0) - (b[i] ?? 0);
+  }
+  return a.length - b.length;
+}
+
+function leafHash(script: Uint8Array, version: number): Uint8Array {
+  return taggedHash("TapLeaf", concatBytes([Uint8Array.of(version), compactSize(script.length), script]));
+}
+
+function branchHash(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const [l, r] = cmpBytes(a, b) < 0 ? [a, b] : [b, a];
+  return taggedHash("TapBranch", concatBytes([l, r]));
+}
+
+type TapWalk = { hash: Uint8Array; leaves: { script: Uint8Array; version: number; siblings: Uint8Array[] }[] };
+
+function walkTapTree(node: unknown): TapWalk {
+  if (Array.isArray(node)) {
+    const L = walkTapTree(node[0]);
+    const R = walkTapTree(node[1]);
+    return {
+      hash: branchHash(L.hash, R.hash),
+      leaves: [
+        ...L.leaves.map((leaf) => ({ ...leaf, siblings: [...leaf.siblings, R.hash] })),
+        ...R.leaves.map((leaf) => ({ ...leaf, siblings: [...leaf.siblings, L.hash] })),
+      ],
+    };
+  }
+  const rec = node && typeof node === "object" ? (node as { output?: unknown; version?: unknown }) : {};
+  const script = bytesOf(rec.output);
+  const version = Number(rec.version ?? 0xc0) & 0xff;
+  return { hash: leafHash(script, version), leaves: [{ script, version, siblings: [] }] };
+}
+
+async function tapLeavesFromPayment(pay: { scriptTree?: unknown; internalPubkey?: unknown } | null | undefined): Promise<TapLeaf[]> {
+  if (!pay?.scriptTree || !pay.internalPubkey) return [];
+  let xOnlyPointAddTweak: ((point: Uint8Array, tweak: Uint8Array) => { parity: number; xOnlyPubkey: Uint8Array } | null) | undefined;
+  try {
+    ({ xOnlyPointAddTweak } = await import("@bitcoinerlab/secp256k1"));
+  } catch {
+    return [];
+  }
+  if (!xOnlyPointAddTweak) return [];
+  const tree = walkTapTree(pay.scriptTree);
+  const internal = bytesOf(pay.internalPubkey);
+  const tweak = taggedHash("TapTweak", concatBytes([internal, tree.hash]));
+  const tweaked = xOnlyPointAddTweak(internal, tweak);
+  if (!tweaked?.xOnlyPubkey) return [];
+  return tree.leaves.map((leaf) => ({
+    script: asHex(leaf.script),
+    version: leaf.version,
+    controlBlock: asHex(concatBytes([Uint8Array.of(leaf.version | tweaked.parity), internal, ...leaf.siblings])),
+  }));
+}
+
+/** BIP-388 `<a;b>/*` → receive `a/*` or change `b/*`. The descriptors library treats `change` as the multipath tuple value, so `<2;3>` cannot use change=0. */
+function descriptorForChange(desc: string, change: number): string {
+  return String(desc ?? "").replace(/\/<(\d+);(\d+)>(\/\*)?/g, (_m, a, b, star) => {
+    const pick = change ? b : a;
+    return `/${pick}${star ?? "/*"}`;
+  });
+}
+
+function collectExpansionMaps(exp: { expansionMap?: Record<string, unknown>; tapTreeInfo?: unknown } | null | undefined): Record<string, unknown>[] {
+  const maps: Record<string, unknown>[] = [];
+  if (exp?.expansionMap) maps.push(exp.expansionMap);
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    const rec = node as { expansionMap?: Record<string, unknown>; left?: unknown; right?: unknown };
+    if (rec.expansionMap) maps.push(rec.expansionMap);
+    if (rec.left) walk(rec.left);
+    if (rec.right) walk(rec.right);
+  };
+  walk(exp?.tapTreeInfo);
+  return maps;
+}
+
 /** Same expansion the web host does in /electrum { expand }. The APK has no local server. */
 export async function nativeExpandSpots(
   descriptor: string,
   spots: { change: number; index: number }[],
-): Promise<{ address: string; witnessScript: string; derivations: { pubkey: string; fingerprint: string; path: string }[] }[]> {
+): Promise<ScriptSpot[]> {
   const { Output } = await import("@bitcoinerlab/descriptors");
-  const body = String(descriptor ?? "").replace(/#[a-z0-9]+$/i, "");
-  if (!body) throw new Error("tx.err.script");
-  const items = [];
+  const raw = String(descriptor ?? "").replace(/#[a-z0-9]+$/i, "");
+  if (!raw) throw new Error("tx.err.script");
+  const items: ScriptSpot[] = [];
   for (const spot of spots.slice(0, 40)) {
     const change = Number(spot?.change) ? 1 : 0;
     const index = Math.max(0, Math.floor(Number(spot?.index) || 0));
+    const body = descriptorForChange(raw, change);
     let out;
     try {
-      out = new Output({ descriptor: body, index, change, checksumRequired: false });
+      out = new Output({ descriptor: body, index, checksumRequired: false });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
       throw new Error(msg.includes("not sane") ? "tx.err.sane" : "tx.err.script");
     }
     const script = out.getWitnessScript();
-    const map = out.expand()?.expansionMap ?? {};
+    const taproot = Boolean(out.isTaproot?.());
+    const pay = taproot ? out.getPayment() : null;
+    const internal = taproot ? asHex(pay?.internalPubkey) : "";
+    const expanded = out.expand() ?? {};
     const derivations: { pubkey: string; fingerprint: string; path: string }[] = [];
     const seen = new Set<string>();
-    for (const info of Object.values(map) as { pubkey?: unknown; masterFingerprint?: unknown; path?: unknown }[]) {
-      const pubkey = asHex(info?.pubkey);
-      const fingerprint = asHex(info?.masterFingerprint);
-      const path = String(info?.path ?? "");
-      if (pubkey.length !== 66 || fingerprint.length !== 8 || !path || seen.has(pubkey)) continue;
-      seen.add(pubkey);
-      derivations.push({ pubkey, fingerprint, path });
+    for (const map of collectExpansionMaps(expanded)) {
+      for (const info of Object.values(map) as { pubkey?: unknown; masterFingerprint?: unknown; path?: unknown }[]) {
+        const pubkey = asHex(info?.pubkey);
+        const fingerprint = asHex(info?.masterFingerprint);
+        const path = String(info?.path ?? "");
+        const keyOk = pubkey.length === 66 || (taproot && pubkey.length === 64);
+        if (!keyOk || fingerprint.length !== 8 || !path || seen.has(pubkey)) continue;
+        seen.add(pubkey);
+        derivations.push({ pubkey, fingerprint, path });
+      }
     }
     items.push({
       address: out.getAddress(),
       witnessScript: script ? asHex(script) : "",
       derivations,
+      tapInternal: internal.length === 64 ? internal : "",
+      tapLeaves: pay?.scriptTree ? await tapLeavesFromPayment(pay) : [],
     });
   }
   return items;
+}
+
+function electrumScanCalls(hashes: ElectrumHash[]): ElectrumCall[] {
+  return [
+    { method: "blockchain.headers.subscribe", params: [] },
+    ...hashes.map((h) => ({ method: "blockchain.scripthash.listunspent", params: [h.scripthash] })),
+    ...hashes.map((h) => ({ method: "blockchain.scripthash.get_history", params: [h.scripthash] })),
+  ];
 }
 
 export async function nativeElectrumDeriveLookup(
@@ -258,12 +418,10 @@ export async function nativeElectrumDeriveLookup(
   const flat = lists.flat().slice(0, 200);
   if (!flat.length) throw new Error("hw.utxo.derive");
   const scanned = await nativeElectrumScanOrdered(flat, server);
-  let off = 0;
-  const used = lists.map((list) => {
-    const slice = scanned.used.slice(off, off + list.length);
-    off += list.length;
-    return slice;
-  });
+  const used = groupUsedFlags(
+    lists.map((list) => list.length),
+    scanned.usedFlat,
+  );
   return {
     height: scanned.height,
     total: scanned.total,
@@ -274,40 +432,29 @@ export async function nativeElectrumDeriveLookup(
   };
 }
 
-async function nativeElectrumScanOrdered(addresses: string[], server: string): Promise<UtxoScanResult & { used: boolean[] }> {
+async function nativeElectrumScanOrdered(addresses: string[], server: string): Promise<ElectrumScanMapped> {
   const target = assertNativeTarget(server);
-  const hashes: { address: string; scripthash: string }[] = [];
+  const hashes: ElectrumHash[] = [];
   for (const address of addresses) hashes.push({ address, scripthash: await scripthashForAddress(address) });
-  const rows = await nativeElectrumRpc(
-    target,
-    [
-      { method: "blockchain.headers.subscribe", params: [] },
-      ...hashes.map((h) => ({ method: "blockchain.scripthash.listunspent", params: [h.scripthash] })),
-      ...hashes.map((h) => ({ method: "blockchain.scripthash.get_history", params: [h.scripthash] })),
-    ],
-    20000,
-  );
-  const scanned = mapElectrumUnspents(hashes, rows);
-  const used = hashes.map((_, i) => {
-    const list = rows[i + 1];
-    const hist = rows[1 + hashes.length + i];
-    return (Array.isArray(list) && list.length > 0) || (Array.isArray(hist) && hist.length > 0);
-  });
-  return { ...scanned, used };
+  const rows = await nativeElectrumRpc(target, electrumScanCalls(hashes), 20000);
+  return mapElectrumScan(hashes, rows);
 }
 
 export async function nativeElectrumLookup(addresses: string[], server: string): Promise<UtxoScanResult> {
   const target = assertNativeTarget(server);
   const unique = [...new Set(addresses.filter(Boolean))];
-  const hashes: { address: string; scripthash: string }[] = [];
+  const hashes: ElectrumHash[] = [];
   for (const address of unique) {
     hashes.push({ address, scripthash: await scripthashForAddress(address) });
   }
-  const rows = await nativeElectrumRpc(target, [
-    { method: "blockchain.headers.subscribe", params: [] },
-    ...hashes.map((h) => ({ method: "blockchain.scripthash.listunspent", params: [h.scripthash] })),
-  ], 20000);
-  return mapElectrumUnspents(hashes, rows);
+  const rows = await nativeElectrumRpc(target, electrumScanCalls(hashes), 20000);
+  const scanned = mapElectrumScan(hashes, rows);
+  return {
+    height: scanned.height,
+    total: scanned.total,
+    unspents: scanned.unspents,
+    used: [scanned.usedFlat],
+  };
 }
 
 export async function nativeElectrumTip(server: string): Promise<number> {
