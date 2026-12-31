@@ -2,6 +2,8 @@
 export function exportBase(policyName: string): string {
   const slug = policyName
     .trim()
+    // Control characters are stripped from download names on purpose.
+    // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "")
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")

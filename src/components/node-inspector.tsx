@@ -15,7 +15,9 @@ export function NodeInspector() {
   const patchNode = useStudio((s) => s.patchNode);
   const deleteSelected = useStudio((s) => s.deleteSelected);
   const unwrapSelected = useStudio((s) => s.unwrapSelected);
-  const frozen = useStudio((s) => policyIsFrozen(s.policyMode)) || useWalletLock((s) => s.locked);
+  const policyFrozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const walletLocked = useWalletLock((s) => s.locked);
+  const frozen = policyFrozen || walletLocked;
   const node = root && selectedId ? findNode(root, selectedId) : null;
 
   if (!node) {

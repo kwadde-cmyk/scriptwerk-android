@@ -422,7 +422,6 @@ function SendPane({
             summary={pickSummary}
             feeFromChange={draftFromChange}
             locale={nloc}
-            changeAddress={changeValue}
             changeSats={draftChangeSats}
             showChange={showDraftChange}
           />
@@ -1456,21 +1455,19 @@ function PickSpendNote({
   summary,
   feeFromChange,
   locale,
-  changeAddress,
   changeSats,
   showChange,
 }: {
   summary: ReturnType<typeof pickSpendSummary>;
   feeFromChange: boolean;
   locale: string;
-  changeAddress: string;
   changeSats: number;
   showChange: boolean;
 }) {
   const { t } = useT();
   const sats = (n: number) => n.toLocaleString(locale);
   return (
-    <div className="mb-3 space-y-1 text-2xs text-pretty text-fg-muted">
+    <div className="mb-3 space-y-1 text-2xs text-pretty text-fg">
       {summary.status === "idle" ? <p>{t("tx.pickSumIdle")}</p> : null}
       {summary.status !== "idle" ? (
         <p>
@@ -1484,13 +1481,18 @@ function PickSpendNote({
         </p>
       ) : null}
       {showChange ? (
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-fg">
-          <span className="text-fg-muted">{t("tx.change")}</span>
-          <span className="min-w-0 truncate font-mono">{changeAddress ? shortAddr(changeAddress) : "—"}</span>
-          {changeSats > 0 ? <AmountInline btc={changeSats / 1e8} /> : <span className="text-fg-muted">{t("tx.changeNone")}</span>}
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          {changeSats > 0 ? (
+            <>
+              <span>{t("tx.changeFunds")}</span>
+              <AmountInline btc={changeSats / 1e8} />
+            </>
+          ) : (
+            <span>{t("tx.changeNone")}</span>
+          )}
         </p>
       ) : null}
-      {summary.status === "insufficient" ? <p className="text-danger">{t("tx.pickSumShort", { sats: sats(summary.shortfallSats) })}</p> : null}
+      {summary.status === "insufficient" ? <p>{t("tx.pickSumShort", { sats: sats(summary.shortfallSats) })}</p> : null}
     </div>
   );
 }

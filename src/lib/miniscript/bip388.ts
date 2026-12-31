@@ -182,7 +182,7 @@ export function compileBip388(
     }
     return out;
   };
-  let inner = place(compileMiniscript(tree));
+  const inner = place(compileMiniscript(tree));
   const leaves = outputKind === "taproot"
     ? splitDisjuncts(tree).map((n) => place(compileMiniscript(n)))
     : undefined;

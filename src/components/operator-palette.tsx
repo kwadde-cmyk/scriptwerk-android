@@ -25,7 +25,9 @@ export function OperatorPalette({ embedded = false }: { embedded?: boolean }) {
   const applyOperator = useStudio((s) => s.applyOperator);
   const wrapSelected = useStudio((s) => s.wrapSelected);
   const keys = useStudio((s) => s.keys);
-  const frozen = useStudio((s) => policyIsFrozen(s.policyMode)) || useWalletLock((s) => s.locked);
+  const policyFrozen = useStudio((s) => policyIsFrozen(s.policyMode));
+  const walletLocked = useWalletLock((s) => s.locked);
+  const frozen = policyFrozen || walletLocked;
   const [pending, setPending] = useState<OperatorDef | null>(null);
 
   const groups = useMemo(() => {

@@ -1,6 +1,5 @@
 import "@/lib/process-shim";
 import { createRootRoute, HeadContent, Scripts } from "@tanstack/react-router";
-import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { StudioShell } from "@/components/studio-shell";
 import { NativeSafeArea } from "@/components/native-safe-area";
@@ -35,9 +34,7 @@ export const Route = createRootRoute({
       <body className="h-full w-full overflow-x-hidden">
         <NativeSafeArea />
         <PreviewHostBridge />
-        <AuthProvider>
-          <StudioShell />
-        </AuthProvider>
+        <StudioShell />
         <Scripts />
       </body>
     </html>
