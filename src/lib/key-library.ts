@@ -649,6 +649,46 @@ export type AddLibraryKeyResult =
   | { ok: false; error: string };
 
 /** Add a key to the global library without assigning it to a wallet slot. */
+/** View a library key with the same shape the slot list and import dialog use. */
+export function libraryKeyAsEntry(key: GlobalKey, name = ""): KeyEntry {
+  return normalizeKeyEntry({
+    id: key.id,
+    name: name || "K",
+    fingerprint: key.fingerprint,
+    derivation: key.derivation,
+    xpub: key.xpub,
+    multipath: key.multipath || "<0;1>",
+    childPath: key.childPath || "<0;1>/*",
+    children: cloneChildren(key.children),
+    note: pickLabel(key.label, key.note),
+  });
+}
+
+/** Keep library identity, status and history; replace master/child material. */
+export function replaceLibraryKeyMaterial(
+  library: readonly GlobalKey[],
+  id: string,
+  entry: KeyEntry,
+  now = Date.now(),
+): GlobalKey[] {
+  return library.map((k) => {
+    if (k.id !== id) return cloneGlobalKey(k);
+    const label = pickLabel(entry.note, k.label, k.note);
+    return {
+      ...cloneGlobalKey(k),
+      label,
+      note: label,
+      fingerprint: formatFingerprint(entry.fingerprint) || k.fingerprint,
+      derivation: normalizeDerivation(entry.derivation) || k.derivation,
+      xpub: xpubBody(entry.xpub) || k.xpub,
+      multipath: entry.multipath || k.multipath,
+      childPath: entry.childPath || k.childPath,
+      children: cloneChildren(entry.children),
+      updatedAt: now,
+    };
+  });
+}
+
 export function addLibraryKey(
   library: readonly GlobalKey[],
   draft: LibraryKeyDraft,

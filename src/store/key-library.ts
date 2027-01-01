@@ -1,16 +1,18 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import type { KeyEntry } from "@/lib/miniscript/keys";
+import { applyKeyMaterial, normalizeKeyEntry, parseChildKey, type KeyEntry } from "@/lib/miniscript/keys";
 import {
   addLibraryKey,
   decodeLibrary,
   encodeLibrary,
   KEY_LIBRARY_STORAGE_KEY,
+  libraryKeyAsEntry,
   mergeImportedLibrary,
   migrateLibrary,
   parseLibraryImport,
   recordRotationOnLibrary,
   removeLibraryKey,
+  replaceLibraryKeyMaterial,
   serializeLibraryExport,
   updateLibraryKey,
   upsertKeyEntries,
@@ -30,6 +32,10 @@ type KeyLibraryState = {
   exportLibraryText: () => string;
   patchKey: (id: string, patch: Partial<Pick<GlobalKey, "label" | "note" | "status" | "statusReason" | "walletName">>) => void;
   addKey: (draft: LibraryKeyDraft) => { ok: true; key: GlobalKey; created: boolean } | { ok: false; error: string };
+  replaceMaterial: (id: string, entry: KeyEntry) => void;
+  importMasterText: (id: string, text: string) => string | null;
+  importChildText: (id: string, text: string, opts?: { fallbackPath?: string; alias?: string }) => string | null;
+  removeChild: (id: string, childId: string) => void;
   deleteKey: (id: string) => void;
   recordRotation: (opts: {
     sourceKeys: readonly KeyEntry[];
@@ -81,6 +87,37 @@ export const useKeyLibrary = create<KeyLibraryState>()(
         if (!result.ok) return result;
         set({ keys: result.library });
         return { ok: true, key: result.key, created: result.created };
+      },
+      replaceMaterial: (id, entry) => set({ keys: replaceLibraryKeyMaterial(get().keys, id, entry) }),
+      importMasterText: (id, text) => {
+        const current = get().keys.find((k) => k.id === id);
+        if (!current) return "err.noKey";
+        const applied = applyKeyMaterial(libraryKeyAsEntry(current), text);
+        if (!applied.ok) return applied.error;
+        set({ keys: replaceLibraryKeyMaterial(get().keys, id, applied.key) });
+        return null;
+      },
+      importChildText: (id, text, opts) => {
+        const current = get().keys.find((k) => k.id === id);
+        if (!current) return "err.noKey";
+        const entry = libraryKeyAsEntry(current);
+        const parsed = parseChildKey(entry, text, opts);
+        if (!parsed.ok) return parsed.error;
+        if (entry.children.some((c) => c.path === parsed.child.path)) return "err.dupChild";
+        const next = normalizeKeyEntry({ ...entry, children: [...entry.children, parsed.child] });
+        set({ keys: replaceLibraryKeyMaterial(get().keys, id, next) });
+        return null;
+      },
+      removeChild: (id, childId) => {
+        const current = get().keys.find((k) => k.id === id);
+        if (!current) return;
+        const entry = libraryKeyAsEntry(current);
+        set({
+          keys: replaceLibraryKeyMaterial(get().keys, id, {
+            ...entry,
+            children: entry.children.filter((c) => c.id !== childId),
+          }),
+        });
       },
       deleteKey: (id) => set({ keys: removeLibraryKey(get().keys, id) }),
       recordRotation: (opts) => set({ keys: recordRotationOnLibrary(get().keys, opts) }),

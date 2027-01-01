@@ -52,7 +52,10 @@ export function HardwareButton() {
         className="relative size-9"
         aria-label={t("header.usb")}
         aria-pressed={ready}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          useHardware.getState().setPendingLibrary(false);
+          setOpen(true);
+        }}
       >
         <Usb />
         {ready ? <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-ok" aria-hidden /> : null}
@@ -87,11 +90,15 @@ function HardwareDialogBody() {
   const error = useHardware((s) => s.error);
   const hid = useHardware((s) => s.hid);
   const pendingKeyId = useHardware((s) => s.pendingKeyId);
+  const pendingLibrary = useHardware((s) => s.pendingLibrary);
   const lastHmac = useHardware((s) => s.lastHmac);
   const policyHmacKey = useHardware((s) => s.policyHmacKey);
   const connect = useHardware((s) => s.connect);
   const disconnect = useHardware((s) => s.disconnect);
   const fillKey = useHardware((s) => s.fillKey);
+  const fetchXpub = useHardware((s) => s.fetchXpub);
+  const setLibraryOrigin = useHardware((s) => s.setLibraryOrigin);
+  const setOpen = useHardware((s) => s.setOpen);
   const registerPolicy = useHardware((s) => s.registerPolicy);
   const keys = useStudio((s) => s.keys);
   const root = useStudio((s) => s.root);
@@ -225,7 +232,11 @@ function HardwareDialogBody() {
             />
           </div>
 
-          {pending ? <p className="text-xs text-fg-muted">{t("hw.pendingKey", { name: pending.name })}</p> : null}
+          {pendingLibrary ? (
+            <p className="text-xs text-fg-muted">{t("hw.pendingLibrary")}</p>
+          ) : pending ? (
+            <p className="text-xs text-fg-muted">{t("hw.pendingKey", { name: pending.name })}</p>
+          ) : null}
 
           <div className="flex flex-wrap gap-2">
             <Button
@@ -233,6 +244,13 @@ function HardwareDialogBody() {
               disabled={Boolean(busyAction)}
               onClick={() =>
                 run(async () => {
+                  if (pendingLibrary) {
+                    const result = await fetchXpub(path);
+                    setLibraryOrigin(result.origin);
+                    setOpen(false);
+                    toast.success(t("lib.hwTaken"));
+                    return;
+                  }
                   const target = pending ?? keys.find((k) => !k.xpub.trim()) ?? keys[0];
                   if (!target) {
                     toast.error(t("keys.empty"));
@@ -630,6 +648,7 @@ export function useHwFillKey(keyId: string, onOrigin?: (origin: string) => void)
   const status = useHardware((s) => s.status);
 
   return async (kind: HwKind, path?: string) => {
+    useHardware.getState().setPendingLibrary(false);
     setPendingKey(keyId);
     if (status === "ready" && sessionKind === kind) {
       try {
@@ -640,6 +659,30 @@ export function useHwFillKey(keyId: string, onOrigin?: (origin: string) => void)
         }
         await fillKey(keyId, path);
         toast.success(t("keys.taken", { name: useStudio.getState().keys.find((k) => k.id === keyId)?.name ?? "" }));
+      } catch (err) {
+        toast.error(localizeMessage(locale, err instanceof Error ? err.message : "hw.err.generic"));
+      }
+      return;
+    }
+    setOpen(true);
+  };
+}
+
+export function useHwFillLibrary(onOrigin: (origin: string) => void) {
+  const { locale } = useT();
+  const setOpen = useHardware((s) => s.setOpen);
+  const setPendingLibrary = useHardware((s) => s.setPendingLibrary);
+  const fetchXpub = useHardware((s) => s.fetchXpub);
+  const sessionKind = useHardware((s) => s.kind);
+  const status = useHardware((s) => s.status);
+
+  return async (kind: HwKind, path?: string) => {
+    setPendingLibrary(true);
+    if (status === "ready" && sessionKind === kind) {
+      try {
+        const result = await fetchXpub(path);
+        onOrigin(result.origin);
+        setPendingLibrary(false);
       } catch (err) {
         toast.error(localizeMessage(locale, err instanceof Error ? err.message : "hw.err.generic"));
       }

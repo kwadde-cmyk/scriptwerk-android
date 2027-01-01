@@ -158,6 +158,25 @@ export type UnassignSlotPlan =
  * 0 UTXOs: keep the key in the library and clear the slot.
  * >0 UTXOs: leave the slot alone and ask for key rotation.
  */
+export type LibraryMaterialEditPlan =
+  | { action: "allow" }
+  | { action: "rotate"; slotName: string; notice: "lock.migrateIn" };
+
+/**
+ * Changing xpub, fingerprint, derivation or children of a library key that sits
+ * in a locked wallet would change that wallet descriptor. Point to key rotation.
+ * Unused library keys stay editable while the current wallet is locked.
+ */
+export function planLibraryMaterialEdit(opts: {
+  locked: boolean;
+  usedSlots: readonly string[];
+}): LibraryMaterialEditPlan {
+  if (opts.locked && opts.usedSlots.length) {
+    return { action: "rotate", slotName: opts.usedSlots[0]!, notice: "lock.migrateIn" };
+  }
+  return { action: "allow" };
+}
+
 export function planUnassignSlotToLibrary(opts: {
   keys: readonly KeyEntry[];
   library: readonly GlobalKey[];

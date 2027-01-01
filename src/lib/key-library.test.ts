@@ -11,9 +11,13 @@ import {
   mergeImportedLibrary,
   migrateLibrary,
   parseLibraryImport,
+  parseLibraryKeyDraft,
   recordRotationOnLibrary,
+  replaceLibraryKeyMaterial,
   serializeLibraryExport,
   snapshotKeysUnchanged,
+  libraryKeyAsEntry,
+  addLibraryKey,
   upsertKeyEntries,
   usedKeysForWallet,
   type GlobalKey,
@@ -27,7 +31,7 @@ import {
   type PolicySnapshot,
   type SavedPolicy,
 } from "./policy-library.ts";
-import { formatKeyList } from "./miniscript/keys.ts";
+import { applyKeyMaterial, emptyKey, formatKeyList } from "./miniscript/keys.ts";
 import { formatScriptwerkJson } from "./miniscript/bip388.ts";
 
 function xpub(seed: number, path = "m/48'/0'/0'/2'"): string {
@@ -318,5 +322,57 @@ describe("saved wallet snapshot immutability", () => {
       assert.equal(decoded[0]?.snapshot.keys[1]?.xpub, original[1]?.xpub);
       assert.equal(encodePolicies(decoded).includes(original[0]!.xpub), true);
     });
+  });
+});
+
+describe("library add and edit import metadata", () => {
+  it("takes fingerprint, derivation and xpub from a hardware origin the same way a slot import does", () => {
+    const origin = `[c0ffee01/48'/0'/0'/2']${xpub(21)}`;
+    const slot = applyKeyMaterial(emptyKey("A"), origin);
+    assert.equal(slot.ok, true);
+    if (!slot.ok) return;
+    const parsed = parseLibraryKeyDraft({ paste: origin, label: "Ledger spare" });
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(parsed.entry.fingerprint, slot.key.fingerprint);
+    assert.equal(parsed.entry.derivation, slot.key.derivation);
+    assert.equal(parsed.entry.xpub, slot.key.xpub);
+
+    const added = addLibraryKey([], { paste: origin, label: "Ledger spare" });
+    assert.equal(added.ok, true);
+    if (!added.ok) return;
+    assert.equal(added.key.fingerprint, "c0ffee01");
+    assert.equal(added.key.derivation, "48'/0'/0'/2'");
+    assert.equal(added.key.xpub, xpub(21));
+    assert.equal(added.key.label, "Ledger spare");
+    const wallet = [emptyKey("A")];
+    assert.equal(wallet[0]?.xpub, "");
+    assert.equal(findLibraryKey(added.library, added.key)?.xpub, added.key.xpub);
+  });
+
+  it("keeps child keys when a library record is shown as a slot-shaped entry and later edited", () => {
+    const added = addLibraryKey([], { paste: `[aabbccdd/48'/0'/0'/2']${xpub(22)}`, label: "Coldcard" });
+    assert.equal(added.ok, true);
+    if (!added.ok) return;
+    const withChild = {
+      ...libraryKeyAsEntry(added.key, "A"),
+      children: [
+        {
+          id: "ck1",
+          path: "48'/0'/1'/2'",
+          xpub: xpub(22, "m/48'/0'/1'/2'"),
+          fingerprint: "aabbccdd",
+          note: "",
+        },
+      ],
+    };
+    const next = replaceLibraryKeyMaterial(added.library, added.key.id, withChild);
+    assert.equal(next[0]?.id, added.key.id);
+    assert.equal(next[0]?.status, "active");
+    assert.equal(next[0]?.children.length, 1);
+    assert.equal(next[0]?.children[0]?.path, "48'/0'/1'/2'");
+    const view = libraryKeyAsEntry(next[0]!, "A");
+    assert.equal(view.children[0]?.xpub, xpub(22, "m/48'/0'/1'/2'"));
+    assert.equal(view.note, "Coldcard");
   });
 });

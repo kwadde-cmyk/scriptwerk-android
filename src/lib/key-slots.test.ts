@@ -6,6 +6,7 @@ import {
   activeWalletUtxoCount,
   assignLibraryKeyToNamedSlot,
   isLibraryKeyUnused,
+  planLibraryMaterialEdit,
   planUnassignSlotToLibrary,
   shiftSlotMaterials,
   walletSlotsForLibraryKey,
@@ -197,6 +198,33 @@ describe("add a key directly to the global library", () => {
     if (!json.ok) return;
     assert.equal(json.key.fingerprint, "11223344");
     assert.equal(json.key.label, "JSON key");
+  });
+
+  it("stores a hardware-style origin as an unused library key without filling a wallet slot", () => {
+    const wallet = [key("A", 1), emptySlot("B")];
+    const before = wallet.map((k) => k.xpub);
+    const added = addLibraryKey([], {
+      paste: `[b17b0b02/48'/0'/0'/2']${xpub(14)}`,
+      label: "BitBox spare",
+    });
+    assert.equal(added.ok, true);
+    if (!added.ok) return;
+    assert.equal(added.key.fingerprint, "b17b0b02");
+    assert.equal(added.key.derivation, "48'/0'/0'/2'");
+    assert.equal(isLibraryKeyUnused(wallet, added.key), true);
+    assert.deepEqual(wallet.map((k) => k.xpub), before);
+  });
+});
+
+describe("library material edits while a wallet is locked", () => {
+  it("lets unused library keys change material and sends used keys to rotation", () => {
+    assert.deepEqual(planLibraryMaterialEdit({ locked: true, usedSlots: [] }), { action: "allow" });
+    assert.deepEqual(planLibraryMaterialEdit({ locked: false, usedSlots: ["A"] }), { action: "allow" });
+    const blocked = planLibraryMaterialEdit({ locked: true, usedSlots: ["B"] });
+    assert.equal(blocked.action, "rotate");
+    if (blocked.action !== "rotate") return;
+    assert.equal(blocked.slotName, "B");
+    assert.equal(blocked.notice, "lock.migrateIn");
   });
 });
 

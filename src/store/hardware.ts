@@ -27,12 +27,17 @@ interface HardwareState {
   pairingCode: string | null;
   error: string | null;
   pendingKeyId: string | null;
+  pendingLibrary: boolean;
+  libraryOrigin: string | null;
   hid: HidSupport;
   lastHmac: string | null;
   policyHmacKey: string | null;
   session: HwSession | null;
   setOpen: (open: boolean) => void;
   setPendingKey: (id: string | null) => void;
+  setPendingLibrary: (pending: boolean) => void;
+  setLibraryOrigin: (origin: string | null) => void;
+  takeLibraryOrigin: () => string | null;
   connect: (kind: HwKind, demo?: boolean) => Promise<void>;
   disconnect: () => Promise<void>;
   fetchXpub: (path?: string, display?: boolean) => Promise<HwXpub>;
@@ -61,15 +66,29 @@ export const useHardware = create<HardwareState>((set, get) => ({
   pairingCode: null,
   error: null,
   pendingKeyId: null,
+  pendingLibrary: false,
+  libraryOrigin: null,
   hid: "missing",
   lastHmac: null,
   policyHmacKey: null,
   session: null,
 
   setOpen: (open) => {
-    set({ open, hid: refreshHid(), error: open ? get().error : null });
+    set({
+      open,
+      hid: refreshHid(),
+      error: open ? get().error : null,
+      pendingLibrary: open ? get().pendingLibrary : false,
+    });
   },
-  setPendingKey: (id) => set({ pendingKeyId: id }),
+  setPendingKey: (id) => set({ pendingKeyId: id, pendingLibrary: id ? false : get().pendingLibrary }),
+  setPendingLibrary: (pending) => set({ pendingLibrary: pending, pendingKeyId: pending ? null : get().pendingKeyId }),
+  setLibraryOrigin: (origin) => set({ libraryOrigin: origin }),
+  takeLibraryOrigin: () => {
+    const origin = get().libraryOrigin;
+    if (origin) set({ libraryOrigin: null, pendingLibrary: false });
+    return origin;
+  },
 
   connect: async (kind, demo = false) => {
     const prev = get().session;
